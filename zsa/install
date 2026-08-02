@@ -1,0 +1,54 @@
+#!/bin/bash
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RULE_SOURCE="$SCRIPT_DIR/50-zsa.rules"
+RULE_TARGET="/etc/udev/rules.d/50-zsa.rules"
+
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/../lib/common.sh"
+
+supported_platform() {
+    is_arch
+}
+
+user_in_plugdev() {
+    id -nG "$USER" | tr ' ' '\n' | grep -Fxq plugdev
+}
+
+check_installed() {
+    supported_platform || return 0
+    command -v udevadm &>/dev/null
+}
+
+check_configured() {
+    supported_platform || return 0
+    getent group plugdev &>/dev/null \
+        && user_in_plugdev \
+        && cmp -s "$RULE_SOURCE" "$RULE_TARGET"
+}
+
+install() {
+    supported_platform || return 0
+
+    # `groupadd -f` makes the setup idempotent and does not alter an existing group.
+    sudo groupadd -f plugdev
+    sudo usermod -aG plugdev "$USER"
+    sudo install -D -m 0644 "$RULE_SOURCE" "$RULE_TARGET"
+    sudo udevadm control --reload-rules
+    sudo udevadm trigger --subsystem-match=hidraw --action=change
+
+    echo "Installed Voyager udev rules. Sign out and back in, then reconnect the keyboard."
+}
+
+configure() {
+    install
+}
+
+apply() {
+    install
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    install
+fi
