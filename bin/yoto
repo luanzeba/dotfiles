@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Upload an album folder to Yoto as a Make Your Own playlist.
+
+Yoto only accepts MP3/AAC-M4A; everything is re-encoded server side, so hi-res
+sources are pointless. Track titles come from tags, cover art from the embedded
+artwork, per-track icons from yotoicons.com (top result, auto-picked).
+"""
+import argparse
+import base64
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+AUTH = "https://login.yotoplay.com"
+API = "https://api.yotoplay.com"
+CLIENT_ID = "RslORm04nKbhf04qb91r2Pxwjsn3Hnd5"  # public client shared by community Yoto tools
+TOKEN_FILE = Path.home() / ".config" / "yoto" / "auth.json"
+AUDIO_EXT = {".mp3", ".m4a", ".aac"}
+ICON_RE = re.compile(r"populate_icon_modal\('(\d+)', '[^']*', '[^']*', '[^']*', '[^']*', '(\d+)'\)")
+STOPWORDS = set(
+    "a all am an and are as at be but by can dont for from get had has have how i "
+    "if in is it its me my no not now of on or our out so that the their them then "
+    "there they this to too us was we were what when where who why will with would "
+    "you your".split()
+)
+
+
+def http(url, method="GET", data=None, headers=None, timeout=180):
+    req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        body = resp.read()
+    return json.loads(body) if body[:1] in (b"{", b"[") else body
+
+
+def form(url, **fields):
+    return http(url, "POST", urllib.parse.urlencode(fields).encode(),
+                {"Content-Type": "application/x-www-form-urlencoded"})
+
+
+def save_tokens(tokens):
+    TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    TOKEN_FILE.write_text(json.dumps(tokens))
+    TOKEN_FILE.chmod(0o600)
+
+
+def api(path, method="GET", data=None, content_type="application/json", retry=True):
+    try:
+        tokens = json.loads(TOKEN_FILE.read_text())
+    except FileNotFoundError:
+        sys.exit("Not logged in. Run: yoto login")
+    headers = {"Authorization": "Bearer " + tokens["access_token"]}
+    if data is not None:
+        headers["Content-Type"] = content_type
+    try:
+        return http(API + path, method, data, headers, timeout=600)
+    except urllib.error.HTTPError as err:
+        if err.code == 401 and retry and tokens.get("refresh_token"):
+            fresh = form(f"{AUTH}/oauth/token", client_id=CLIENT_ID,
+                         grant_type="refresh_token", refresh_token=tokens["refresh_token"])
+            save_tokens({**tokens, **fresh})
+            return api(path, method, data, content_type, retry=False)
+        sys.exit(f"{method} {path} -> {err.code} {err.read().decode()[:300]}")
+
+
+def login():
+    device = form(f"{AUTH}/oauth/device/code", client_id=CLIENT_ID,
+                  scope="offline_access", audience=API)
+    print(f"Confirm code {device['user_code']} at {device['verification_uri_complete']}")
+    deadline = time.time() + device["expires_in"]
+    while time.time() < deadline:
+        time.sleep(device["interval"])
+        try:
+            save_tokens(form(f"{AUTH}/oauth/token", client_id=CLIENT_ID,
+                             grant_type="urn:ietf:params:oauth:grant-type:device_code",
+                             device_code=device["device_code"]))
+            return print("Logged in.")
+        except urllib.error.HTTPError as err:
+            error = json.load(err).get("error")
+            if error not in ("authorization_pending", "slow_down"):
+                sys.exit(f"Login failed: {error}")
+    sys.exit("Login timed out.")
+
+
+def probe(path):
+    """(title, duration seconds) from tags, falling back to the filename."""
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration:format_tags=title",
+         "-of", "json", str(path)], capture_output=True, text=True, check=True).stdout
+    fmt = json.loads(out)["format"]
+    tags = {k.lower(): v for k, v in fmt.get("tags", {}).items()}
+    return tags.get("title") or path.stem, round(float(fmt["duration"]))
+
+
+def embedded_cover(path):
+    done = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(path), "-an", "-map", "0:v:0",
+         "-c", "copy", "-f", "image2pipe", "-"], capture_output=True)
+    return done.stdout or None
+
+
+def keywords(title):
+    """Search queries for a track title, most specific first."""
+    bare = re.sub(r"\(.*?\)|\[.*?\]", " ", title).lower()
+    words = [w for w in re.findall(r"[a-z]+", bare) if len(w) > 2 and w not in STOPWORDS]
+    return ([" ".join(words)] if len(words) > 1 else []) + sorted(words, key=len, reverse=True)
+
+
+def find_icon(title):
+    """Most-downloaded yotoicons.com match for a track title, or None."""
+    for query in keywords(title):
+        page = http("https://www.yotoicons.com/icons?type=singles&sort=popular&tag="
+                    + urllib.parse.quote(query))
+        hits = ICON_RE.findall(page.decode("utf-8", "replace"))
+        if hits:
+            best = max(hits, key=lambda hit: int(hit[1]))[0]
+            return http(f"https://www.yotoicons.com/static/uploads/{best}.png")
+    return None
+
+
+def upload_audio(path):
+    digest = hashlib.sha256(path.read_bytes()).digest()
+    sha = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+    query = urllib.parse.urlencode({"sha256": sha, "filename": path.name})
+    upload = api(f"/media/transcode/audio/uploadUrl?{query}")["upload"]
+    if upload.get("uploadUrl"):
+        http(upload["uploadUrl"], "PUT", path.read_bytes(),
+             {"Content-Type": "audio/mpeg"}, timeout=900)
+    for _ in range(180):
+        transcode = api(f"/media/upload/{upload['uploadId']}/transcoded?loudnorm=false")["transcode"]
+        if transcode.get("transcodedSha256"):
+            return transcode
+        time.sleep(5)
+    sys.exit(f"Transcode timed out: {path.name}")
+
+
+def upload_icon(png):
+    icon = api("/media/displayIcons/user/me/upload?autoConvert=true", "POST", png, "image/png")
+    return "yoto:#" + icon["displayIcon"]["mediaId"]
+
+
+def upload_cover(image):
+    cover = api("/media/coverImage/user/me/upload?coverType=default&autoConvert=true",
+                "POST", image, "image/jpeg")
+    return cover["coverImage"]["mediaUrl"]
+
+
+def album(directory, title, no_icons):
+    folder = Path(directory).expanduser()
+    files = sorted(p for p in folder.iterdir() if p.suffix.lower() in AUDIO_EXT)
+    if not files:
+        sys.exit(f"No MP3/M4A files in {folder} (Yoto rejects FLAC/WAV).")
+
+    chapters, total_size = [], 0
+    for number, path in enumerate(files, start=1):
+        track_title, _ = probe(path)
+        print(f"[{number}/{len(files)}] {track_title}", flush=True)
+        transcode = upload_audio(path)
+        info = transcode.get("transcodedInfo", {})
+        size = info.get("fileSize", path.stat().st_size)
+        total_size += size
+        display = {}
+        if not no_icons:
+            png = find_icon(track_title)
+            if png:
+                display = {"icon16x16": upload_icon(png)}
+        label = str(number)
+        chapters.append({
+            "key": f"{number:02d}", "title": track_title, "overlayLabel": label,
+            "display": display, "duration": info.get("duration"), "fileSize": size,
+            "tracks": [{
+                "key": "01", "title": track_title, "overlayLabel": label,
+                "trackUrl": "yoto:#" + transcode["transcodedSha256"], "type": "audio",
+                "format": info.get("format", "aac"), "duration": info.get("duration"),
+                "fileSize": size, "channels": info.get("channels", "stereo"),
+                "display": display,
+            }],
+        })
+
+    metadata = {"media": {"duration": sum(c["duration"] or 0 for c in chapters),
+                          "fileSize": total_size}}
+    art = embedded_cover(files[0])
+    if art:
+        metadata["cover"] = {"imageL": upload_cover(art)}
+
+    body = {"title": title or folder.name, "content": {"chapters": chapters},
+            "metadata": metadata}
+    card = api("/content", "POST", json.dumps(body).encode())
+    card_id = card.get("cardId") or card["card"]["cardId"]
+    print(f"https://my.yotoplay.com/cards/{card_id}")
+
+
+def self_check():
+    assert keywords("Clean (Taylor's Version)") == ["clean"], keywords("Clean (Taylor's Version)")
+    assert keywords("Welcome To New York")[0] == "welcome new york"
+    assert keywords("Is It Over Now?") == ["over"], keywords("Is It Over Now?")
+    print("ok")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("login", help="authorize this machine (device flow)")
+    commands.add_parser("self-check", help="run internal assertions")
+    upload = commands.add_parser("album", help="upload a folder as a new playlist")
+    upload.add_argument("directory")
+    upload.add_argument("--title", help="playlist title (default: folder name)")
+    upload.add_argument("--no-icons", action="store_true", help="skip pixel-art icons")
+    args = parser.parse_args()
+
+    if args.command == "login":
+        login()
+    elif args.command == "self-check":
+        self_check()
+    else:
+        album(args.directory, args.title, args.no_icons)
+
+
+if __name__ == "__main__":
+    main()
