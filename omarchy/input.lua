@@ -3,7 +3,8 @@ hl.config({
   input = {
     kb_layout = "us",
     kb_variant = "mac",
-    scroll_factor = -1,
+    natural_scroll = true,
+    scroll_factor = 1,
     touchpad = {
       natural_scroll = true,
       tap_to_click = false,
