@@ -35,8 +35,10 @@ is_arch() {
     command -v pacman &>/dev/null
 }
 
+# Packaged Omarchy lives in /usr/share/omarchy; older installs used a git
+# checkout in ~/.local/share/omarchy.
 is_omarchy() {
-    [[ -d "$HOME/.local/share/omarchy" ]]
+    [[ -d /usr/share/omarchy || -d "$HOME/.local/share/omarchy" ]]
 }
 
 log_info()    { echo "$(date +'%Y-%m-%d %T') - $*"; }

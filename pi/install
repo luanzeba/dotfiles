@@ -8,9 +8,17 @@ PI_NPM_PACKAGE="@earendil-works/pi-coding-agent"
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/../lib/common.sh"
 PI_BIN="$NPM_CONFIG_PREFIX/bin/pi"
+PI_PACKAGE_DIR="$NPM_CONFIG_PREFIX/lib/node_modules/$PI_NPM_PACKAGE"
+
+# Omarchy's `omarchy-mise-install pi` writes its own wrapper to this same path, which runs
+# pi's standalone Bun binary through mise. That build can't self-update (/update fails), so
+# ~/.local/bin/pi must be npm's link into the package.
+pi_bin_is_npm() {
+    [[ "$(readlink -f "$PI_BIN" 2>/dev/null)" == "$PI_PACKAGE_DIR/"* ]]
+}
 
 check_installed() {
-    [[ -x "$PI_BIN" ]]
+    pi_bin_is_npm
 }
 
 check_configured() {
@@ -61,14 +69,21 @@ install() {
         return 1
     fi
 
-    if pi_package_installed && [[ -x "$PI_BIN" ]]; then
+    # Drop the mise-managed pi too, so `mise up` stops fetching it and mise's PATH entries
+    # can't shadow ~/.local/bin/pi. --no-prune keeps the binary a running pi may execute from.
+    if command -v mise &>/dev/null && mise ls --global --current pi 2>/dev/null | grep -q .; then
+        echo "Removing mise-managed pi (installed by Omarchy)..."
+        mise unuse --global --no-prune pi || true
+    fi
+
+    if pi_package_installed && pi_bin_is_npm; then
         echo "pi already installed"
         return 0
     fi
 
     echo "Installing pi coding agent ($PI_NPM_PACKAGE)..."
-    # --force handles migration from the deprecated @mariozechner scope,
-    # which owns the same `pi` binary path.
+    # --force replaces whatever else owns the `pi` binary path: the deprecated
+    # @mariozechner scope, or Omarchy's mise wrapper.
     npm install -g --force "$PI_NPM_PACKAGE"
 }
 

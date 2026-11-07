@@ -1,0 +1,48 @@
+#!/bin/bash
+set -euo pipefail
+
+# Replace Omarchy's Discord web app with the native client. The web app runs
+# voice through Chrome's WebRTC stack, which can stall at "DTLS Connecting";
+# the native client is reliable. The package ships its own discord.desktop, so
+# removing the web-app launcher leaves a single Discord entry in the launcher.
+
+DISCORD_WEBAPP_DESKTOP="${XDG_DATA_HOME:-$HOME/.local/share}/applications/Discord.desktop"
+
+# shellcheck disable=SC1091
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib/common.sh"
+
+discord_supported() {
+    is_omarchy
+}
+
+discord_webapp_present() {
+    [[ -f "$DISCORD_WEBAPP_DESKTOP" ]] && grep -q '^Exec=omarchy-launch-webapp' "$DISCORD_WEBAPP_DESKTOP"
+}
+
+discord_check_installed() {
+    discord_supported || return 0
+    omarchy pkg present discord
+}
+
+discord_check_configured() {
+    discord_supported || return 0
+    ! discord_webapp_present
+}
+
+discord_install() {
+    discord_supported || return 0
+    omarchy pkg add discord
+}
+
+discord_configure() {
+    discord_supported || return 0
+    # `omarchy refresh applications` restores the web app; rerun this to drop it.
+    if discord_webapp_present; then
+        OMARCHY_REMOVE_NOTIFY=false omarchy webapp remove Discord
+    fi
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    discord_install
+    discord_configure
+fi

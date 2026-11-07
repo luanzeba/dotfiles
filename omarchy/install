@@ -8,6 +8,8 @@ HYPR_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
 source "$SCRIPT_DIR/../lib/common.sh"
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/plugins/install"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/discord/install"
 
 supported_platform() {
     is_omarchy
@@ -15,7 +17,7 @@ supported_platform() {
 
 check_installed() {
     supported_platform || return 0
-    plugins_check_installed
+    plugins_check_installed && discord_check_installed
 }
 
 config_linked() {
@@ -25,11 +27,13 @@ config_linked() {
 
 check_configured() {
     supported_platform || return 0
-    config_linked bindings.lua && config_linked input.lua && plugins_check_configured
+    config_linked bindings.lua && config_linked input.lua && plugins_check_configured \
+        && discord_check_configured
 }
 
 install() {
     plugins_install
+    discord_install
 }
 
 link_config() {
@@ -45,10 +49,12 @@ configure() {
     link_config bindings.lua
     link_config input.lua
     plugins_configure
+    discord_configure
 }
 
 update() {
     plugins_update
+    discord_configure
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
