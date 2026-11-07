@@ -289,7 +289,7 @@ export default function (pi: ExtensionAPI) {
 						slot.answer += event.delta;
 						renderWidget(ctx);
 					} else if (event.type === "error") {
-						slot.answer += `\n❌ ${event.error.errorMessage}`;
+						slot.answer += `\n❌ ${event.error.errorMessage ?? event.reason}`;
 						slot.done = true;
 						renderWidget(ctx);
 						return;
