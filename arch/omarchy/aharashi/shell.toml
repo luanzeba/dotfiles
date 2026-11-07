@@ -1,0 +1,101 @@
+# Deliberately solid, square-ish railway instruments: panels are a deep-blue
+# signal box, cyan marks the cursor, green marks the selected state.
+
+[bar]
+background = "#03233a"
+background-alpha = 0.94
+text = "#f2f3f3"
+active = "#d95750"
+size-horizontal = 28
+
+[hyprland]
+active-border = "#f4c430 #d77561 45deg"
+active-border-foreground = "#f2f3f3"
+
+[controls]
+normal-color = "#4dd1fe"
+normal-fill-alpha = 0.03
+normal-border = "#4dd1fe"
+normal-border-width = 1
+normal-border-alpha = 0.42
+hover-cursor-color = "#4dd1fe"
+hover-cursor-fill-alpha = 0.16
+hover-cursor-border = "#4dd1fe"
+hover-cursor-border-width = 1
+hover-cursor-border-alpha = 0.9
+focus-color = "#f4c430"
+focus-fill-alpha = 0.14
+focus-border = "#f4c430"
+focus-border-width = 1
+focus-border-alpha = 1.0
+selected-color = "#70b85b"
+selected-fill-alpha = 0.2
+selected-border = "#70b85b"
+selected-border-width = 1
+selected-border-alpha = 0.9
+pressed-fill-alpha = 0.28
+selection-fill-alpha = 0.38
+
+[popups]
+background = "#082e49"
+background-alpha = 0.98
+text = "#f2f3f3"
+border = "#f4c430 #d77561 45deg"
+border-alpha = 1.0
+border-width = 2
+
+[tooltip]
+background = "#03233a"
+background-alpha = 0.98
+text = "#f2f3f3"
+border = "#4dd1fe"
+border-alpha = 1.0
+
+[notifications]
+background = "#082e49"
+background-alpha = 0.98
+text = "#f2f3f3"
+border = "#f4c430 #d77561 45deg"
+border-alpha = 1.0
+countdown = "#4dd1fe"
+
+[launcher]
+background = "#03233a"
+background-alpha = 0.98
+text = "#f2f3f3"
+border = "#f4c430 #d77561 45deg"
+border-alpha = 1.0
+scrim = "#02141f"
+scrim-alpha = 0.72
+selected-background = "#4dd1fe"
+selected-background-alpha = 0.18
+selected-text = "#f2f3f3"
+selected-border = "#4dd1fe"
+selected-border-alpha = 1.0
+
+[menu]
+background = "#03233a"
+background-alpha = 0.98
+text = "#f2f3f3"
+border = "#f4c430 #d77561 45deg"
+border-alpha = 1.0
+scrim = "#02141f"
+scrim-alpha = 0.72
+selected-background = "#4dd1fe"
+selected-background-alpha = 0.18
+selected-text = "#f2f3f3"
+selected-border = "#4dd1fe"
+selected-border-alpha = 1.0
+
+[lock]
+background = "#03233a"
+background-alpha = 0.9
+text = "#f2f3f3"
+placeholder = "#c7e5ef"
+text-error = "#d95750"
+border = "#f4c430 #d77561 45deg"
+border-active = "#4dd1fe"
+border-error = "#d95750"
+border-alpha = 1.0
+selection = "#4dd1fe"
+selection-alpha = 0.45

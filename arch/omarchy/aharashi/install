@@ -1,0 +1,74 @@
+#!/bin/bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+THEME_DIR="$CONFIG_HOME/omarchy/themes/aharashi"
+BACKGROUND_LINK="$THEME_DIR/backgrounds/railway-signal.jpg"
+WALLPAPER="${XDG_DATA_HOME:-$HOME/.local/share}/wallpapers/wallhaven-d8dokj-3x2.jpg"
+THEME_FILES=(colors.toml shell.toml hyprland.lua)
+
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/../../../lib/common.sh"
+
+supported_platform() {
+    is_arch && is_omarchy
+}
+
+check_installed() {
+    supported_platform || return 0
+    command -v omarchy &>/dev/null
+}
+
+check_configured() {
+    supported_platform || return 0
+    [[ -d "$THEME_DIR" && ! -L "$THEME_DIR" ]] \
+        && [[ -L "$BACKGROUND_LINK" && "$(readlink -f "$BACKGROUND_LINK")" == "$WALLPAPER" ]] \
+        && theme_files_linked
+}
+
+theme_files_linked() {
+    local file
+
+    for file in "${THEME_FILES[@]}"; do
+        [[ -L "$THEME_DIR/$file" && "$(readlink -f "$THEME_DIR/$file")" == "$SCRIPT_DIR/$file" ]] || return 1
+    done
+}
+
+stage() {
+    local file wallpaper
+
+    if [[ -L "$THEME_DIR" ]]; then
+        rm "$THEME_DIR"
+    elif [[ -e "$THEME_DIR" ]] && ! theme_files_linked; then
+        mv "$THEME_DIR" "$THEME_DIR.backup.$(date +%s)"
+    fi
+
+    mkdir -p "$THEME_DIR/backgrounds"
+    for file in "${THEME_FILES[@]}"; do
+        ln -sfn "$SCRIPT_DIR/$file" "$THEME_DIR/$file"
+    done
+    wallpaper=$("$SCRIPT_DIR/wallpaper.sh")
+    ln -sfn "$wallpaper" "$BACKGROUND_LINK"
+}
+
+install() {
+    : # Omarchy already provides the theme runtime.
+}
+
+configure() {
+    supported_platform || return 0
+    stage
+    omarchy theme set aharashi
+}
+
+preview() {
+    configure
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    case "${1:-}" in
+        preview) preview ;;
+        *) install; configure ;;
+    esac
+fi

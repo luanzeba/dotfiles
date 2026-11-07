@@ -1,0 +1,33 @@
+# Aharashi — railway signal board
+# Cyan sky, coral train, crossing yellow, stop red, and coastal green.
+mode = "dark"
+
+accent = "#4dd1fe"
+selection = "#0f3857"
+muted = "#4d7080"
+
+background = "#03233a"
+dark_background = "#021925"
+darker_background = "#02141f"
+lighter_background = "#082e49"
+
+foreground = "#f2f3f3"
+dark_foreground = "#c7e5ef"
+light_foreground = "#f7fbfc"
+bright_foreground = "#ffffff"
+
+red = "#d95750"
+yellow = "#f4c430"
+orange = "#d77561"
+green = "#70b85b"
+cyan = "#12bce6"
+blue = "#4dd1fe"
+magenta = "#d77561"
+brown = "#714136"
+
+bright_red = "#ff7b70"
+bright_yellow = "#ffe16b"
+bright_green = "#9ce681"
+bright_cyan = "#70e7ff"
+bright_blue = "#8fe5ff"
+bright_magenta = "#ffad9c"
