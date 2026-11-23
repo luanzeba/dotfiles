@@ -40,6 +40,7 @@ import {
 	NOTE_TURN_TEXT,
 	notesHeld,
 	notesText,
+	noteTabId,
 	noteTurnDue,
 	readNotes,
 	releaseMain,
@@ -65,6 +66,8 @@ const PULL_TIMEOUT_MS = 8_000;
 const NOTES_POLL_MS = 5_000;
 /** How Luan gets back from the agent's pane: Rex's default Focus Pane Left. */
 const BACK_KEY = "⌥⌘←";
+/** What /status says once `o` showed a tab. */
+const shown = ({ name }: { name: string }, id: string) => `${name} (${id}) is on the right; ${BACK_KEY} comes back.`;
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -167,13 +170,19 @@ export default function agentState(pi: ExtensionAPI) {
 	/**
 	 * `o` on a work item in /status: the item's latest running subagent tab, or a new one, moved into a
 	 * split on the right of this pi's pane and focused. A new one is told the item, and a note tells the
-	 * main agent, which records it in the work file. Resolves to what to tell Luan.
+	 * main agent, which records it in the work file. On a note from a tab, that tab. Resolves to what to
+	 * tell Luan.
 	 */
 	async function openAgent(context: ExtensionCommandContext, entry: StatusEntry): Promise<string> {
 		const session = process.env.REX_SESSION;
 		if (!session || !process.env.REX_BLOCK) throw new Error("o needs Rex, and this pi isn't in a Rex pane.");
 		const tabs = subagentTabs();
 		if (!tabs) throw new Error("o needs the subagent extension, which isn't loaded.");
+		if (entry.note) {
+			const id = noteTabId(entry.note);
+			if (!id) throw new Error("This note isn't from a subagent tab.");
+			return shown(await tabs.showBeside(id), id);
+		}
 		let item: ItemAgent;
 		try {
 			item = itemAgent(dir, entry.key);
@@ -182,8 +191,7 @@ export default function agentState(pi: ExtensionAPI) {
 		}
 		const running = latestRunningTab([...item.tabs, ...(started.get(item.slug) ?? [])], session);
 		if (running) {
-			const { name } = await tabs.showBeside(running.meta.id);
-			return `${name} (${running.meta.id}) is on the right; ${BACK_KEY} comes back.`;
+			return shown(await tabs.showBeside(running.meta.id), running.meta.id);
 		}
 		let spawned: { id: string; name: string };
 		try {

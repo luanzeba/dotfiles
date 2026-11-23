@@ -76,6 +76,7 @@ agent's session) unread notes.
     A note from `/status` gives the main agent its id, to add to the file's `sessions`.
   - Closing `/status` puts the agent back in a tab of its own, where it keeps running. Its answers
     reach the main agent as notes either way.
+  - On a note from a subagent tab, `o` opens that tab the same way, if it still runs.
 - The list reads the work files again every 3 seconds and when you come back to it, so in the main
   agent's clone it shows what the main agent writes while it's open. Elsewhere it shows what the pull
   brought; open `/status` again to pull again.

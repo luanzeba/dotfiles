@@ -5,7 +5,7 @@
 
 import { getMarkdownTheme, type KeybindingsManager, type Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Markdown, matchesKey, type TUI, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { type Detail, keepSelection, type StatusEntry, type StatusList } from "./state.ts";
+import { type Detail, keepSelection, noteTabId, type StatusEntry, type StatusList } from "./state.ts";
 
 /** The main agent may update work files while /status is open, so the list is read again this often. */
 const REFRESH_MS = 3_000;
@@ -16,8 +16,8 @@ export interface StatusSource {
 	load(): StatusList;
 	open(entry: StatusEntry): Detail;
 	/**
-	 * `o` on an opened work item: its agent, beside /status. Resolves to what to tell Luan, and rejects
-	 * with why it couldn't. Only in the main agent's session.
+	 * `o` on an opened work item, or on a note from a subagent tab: its agent, beside /status. Resolves
+	 * to what to tell Luan, and rejects with why it couldn't. Only in the main agent's session.
 	 */
 	agent?(entry: StatusEntry): Promise<string>;
 }
@@ -98,7 +98,7 @@ export class StatusScreen implements Component {
 			else if (matchesKey(data, "g") || matchesKey(data, "home")) this.opened.top = 0;
 			// Clamped to the last page when drawn, where the length is known.
 			else if (matchesKey(data, "shift+g") || matchesKey(data, "end")) this.opened.top = Number.MAX_SAFE_INTEGER;
-			else if (matchesKey(data, "o") && !this.opened.entry.note) this.openAgent(this.opened.entry);
+			else if (matchesKey(data, "o")) this.openAgent(this.opened.entry);
 			else if (keys.matches(data, "tui.select.cancel")) {
 				this.opened = undefined;
 				this.reload();
@@ -123,7 +123,7 @@ export class StatusScreen implements Component {
 		if (this.opening) return;
 		if (!this.source.agent) return this.say("o opens an item's agent only in the main agent's session.", true);
 		this.opening = true;
-		this.say("Opening its agent…");
+		this.say(entry.note ? "Opening its tab…" : "Opening its agent…");
 		this.source
 			.agent(entry)
 			.then(
@@ -159,7 +159,8 @@ export class StatusScreen implements Component {
 			body = lines.slice(opened.top, opened.top + height);
 			title = th.fg("accent", th.bold(opened.detail.title));
 			// Leaving first: on a narrow screen the scroll keys give way.
-			const agent = this.source.agent && !opened.entry.note ? " · o its agent" : "";
+			const { note } = opened.entry;
+			const agent = !this.source.agent ? "" : !note ? " · o its agent" : noteTabId(note) ? " · o its tab" : "";
 			hints = `esc back · q close${agent} · ↑↓ j/k scroll · pgup/pgdn space/b page · g/G top/end`;
 			if (lines.length > height) where = `${opened.top + 1}–${opened.top + body.length} of ${lines.length}`;
 		} else {

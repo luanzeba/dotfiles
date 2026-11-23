@@ -246,8 +246,8 @@ export interface Tabs {
 	putBack(): Promise<void>;
 }
 
-/** The first line of every report; the answer follows. */
-export const REPORT_HEADER = /^Subagent tab ".*" \(subagent_tab id \S+\) finished a turn( with an error: .*)?\.$/;
+/** The first line of every report, with the tab's id as its first group; the answer follows. */
+export const REPORT_HEADER = /^Subagent tab ".*" \(subagent_tab id (\S+)\) finished a turn( with an error: .*)?\.$/;
 
 /** A report carries this much of the answer; the parent's wait returns the rest. */
 const REPORT_MAX_CHARS = 4_000;

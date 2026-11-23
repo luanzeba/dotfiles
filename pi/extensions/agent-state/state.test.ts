@@ -24,6 +24,7 @@ import {
 	noteGist,
 	notesHeld,
 	notesText,
+	noteTabId,
 	noteTurnDue,
 	parseWorkFile,
 	readNotes,
@@ -341,4 +342,12 @@ test("an item's agent: its subagent tabs from sessions, and where a new one star
 	assert.match(note.message, /work\/fix\.md/);
 	assert.match(note.message, /Add `subagent tab dddddd \(fix; opened from \/status for Luan to talk to\)` to the file's sessions/);
 	assert.deepEqual(sessionTabIds([/`(subagent tab [^`]+)`/.exec(note.message)![1]!]), ["dddddd"], "what it asks for is what o reads back");
+});
+
+test("a note from a subagent tab names the tab o opens", () => {
+	const at = "2026-11-13T12:00:00Z";
+	assert.equal(noteTabId({ at, from: 'subagent tab "fix"', message: 'Subagent tab "fix" (subagent_tab id a6f408) finished a turn.\n\nDone.' }), "a6f408");
+	assert.equal(noteTabId({ at, from: 'subagent tab "fix"', message: 'Subagent tab "fix" (subagent_tab id a6f408) finished a turn with an error: boom.' }), "a6f408");
+	assert.equal(noteTabId({ at, from: "@@01a1b2eb", message: 'Forwarding:\nSubagent tab "fix" (subagent_tab id a6f408) finished a turn.' }), undefined, "only a report's first line");
+	assert.equal(noteTabId({ at, from: "/status", message: "Luan pressed o on work/x.md" }), undefined);
 });

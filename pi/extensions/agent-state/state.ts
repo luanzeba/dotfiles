@@ -231,6 +231,12 @@ export function noteGist(note: Note, max = 100): string {
 	return body.length > max ? `${body.slice(0, max - 1)}…` : body;
 }
 
+/** The subagent tab a report came from: the id in its first line, REPORT_HEADER's. */
+export function noteTabId(note: Note): string | undefined {
+	const first = note.message.split("\n", 1)[0]!.trim();
+	return REPORT_HEADER.exec(first)?.[1];
+}
+
 /** Notes start a turn of their own once the newest is this old, so reports that come in together make one turn. */
 export const NOTE_BATCH_MS = 10_000;
 
