@@ -15,9 +15,15 @@ export interface StatusSource {
 	title: string;
 	load(): StatusList;
 	open(entry: StatusEntry): Detail;
+	/**
+	 * `o` on an opened work item: its agent, beside /status. Resolves to what to tell Luan, and rejects
+	 * with why it couldn't. Only in the main agent's session.
+	 */
+	agent?(entry: StatusEntry): Promise<string>;
 }
 
 interface Opened {
+	entry: StatusEntry;
 	detail: Detail;
 	markdown: Markdown;
 	/** The first line shown. */
@@ -34,6 +40,10 @@ export class StatusScreen implements Component {
 	/** The first list line shown. */
 	private top = 0;
 	private opened?: Opened;
+	/** Shown instead of the key hints until the next key: what `o` did, or why it didn't. */
+	private message?: { text: string; error?: boolean };
+	/** An `o` that hasn't finished: another waits for it. */
+	private opening = false;
 	private readonly timer: NodeJS.Timeout;
 
 	constructor(
@@ -78,6 +88,7 @@ export class StatusScreen implements Component {
 	handleInput(data: string): void {
 		const keys = this.keys;
 		const page = Math.max(1, this.viewHeight() - 1);
+		if (!this.opening) this.message = undefined;
 		if (keys.matches(data, "tui.select.up") || matchesKey(data, "k")) this.move(-1);
 		else if (keys.matches(data, "tui.select.down") || matchesKey(data, "j")) this.move(1);
 		else if (matchesKey(data, "q")) return this.done();
@@ -87,6 +98,7 @@ export class StatusScreen implements Component {
 			else if (matchesKey(data, "g") || matchesKey(data, "home")) this.opened.top = 0;
 			// Clamped to the last page when drawn, where the length is known.
 			else if (matchesKey(data, "shift+g") || matchesKey(data, "end")) this.opened.top = Number.MAX_SAFE_INTEGER;
+			else if (matchesKey(data, "o") && !this.opened.entry.note) this.openAgent(this.opened.entry);
 			else if (keys.matches(data, "tui.select.cancel")) {
 				this.opened = undefined;
 				this.reload();
@@ -95,10 +107,32 @@ export class StatusScreen implements Component {
 			const entry = this.entries[this.selected];
 			if (!entry) return;
 			const detail = this.source.open(entry);
-			this.opened = { detail, markdown: new Markdown(detail.body, 0, 0, getMarkdownTheme()), top: 0 };
+			this.opened = { entry, detail, markdown: new Markdown(detail.body, 0, 0, getMarkdownTheme()), top: 0 };
 		} else if (keys.matches(data, "tui.select.cancel")) return this.done();
 		else return;
 		this.tui.requestRender();
+	}
+
+	private say(text: string, error = false): void {
+		// One footer line: an error may come with several, such as a model's close matches.
+		this.message = { text: text.replace(/\s*\n\s*/g, " "), error };
+		this.tui.requestRender();
+	}
+
+	private openAgent(entry: StatusEntry): void {
+		if (this.opening) return;
+		if (!this.source.agent) return this.say("o opens an item's agent only in the main agent's session.", true);
+		this.opening = true;
+		this.say("Opening its agent…");
+		this.source
+			.agent(entry)
+			.then(
+				(text) => this.say(text),
+				(error: unknown) => this.say(error instanceof Error ? error.message : String(error), true),
+			)
+			.finally(() => {
+				this.opening = false;
+			});
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
@@ -125,7 +159,8 @@ export class StatusScreen implements Component {
 			body = lines.slice(opened.top, opened.top + height);
 			title = th.fg("accent", th.bold(opened.detail.title));
 			// Leaving first: on a narrow screen the scroll keys give way.
-			hints = "esc back · q close · ↑↓ j/k scroll · pgup/pgdn space/b page · g/G top/end";
+			const agent = this.source.agent && !opened.entry.note ? " · o its agent" : "";
+			hints = `esc back · q close${agent} · ↑↓ j/k scroll · pgup/pgdn space/b page · g/G top/end`;
 			if (lines.length > height) where = `${opened.top + 1}–${opened.top + body.length} of ${lines.length}`;
 		} else {
 			body = this.listLines(width, height);
@@ -133,11 +168,12 @@ export class StatusScreen implements Component {
 			hints = "↑↓ j/k move · enter open · esc/q close";
 		}
 		const fill = Array.from({ length: Math.max(0, height - body.length) }, () => "");
-		// The position stays visible on a narrow screen; the hints give way.
+		// The position stays visible on a narrow screen; the hints, or what `o` did, give way.
 		const room = where ? Math.max(0, width - visibleWidth(where) - 2) : width;
-		const left = truncateToWidth(hints, room, "…");
-		const footer = where ? `${left}${" ".repeat(Math.max(2, width - visibleWidth(left) - visibleWidth(where)))}${where}` : left;
-		return [truncateToWidth(title, width, "…"), "", ...body, ...fill, th.fg("dim", truncateToWidth(footer, width, ""))];
+		const text = truncateToWidth(this.message?.text ?? hints, room, "…");
+		const left = th.fg(this.message ? (this.message.error ? "error" : "accent") : "dim", text);
+		const footer = where ? `${left}${" ".repeat(Math.max(2, width - visibleWidth(text) - visibleWidth(where)))}${th.fg("dim", where)}` : left;
+		return [truncateToWidth(title, width, "…"), "", ...body, ...fill, truncateToWidth(footer, width, "")];
 	}
 
 	/** The visible part of the list, scrolled so the selected entry and its `needs` line show. */

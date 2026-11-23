@@ -12,22 +12,27 @@
  *
  * `/status` works in every session: it shows the state repo's work full screen, to move through and open,
  * pulling it first unless the main agent runs in this very clone, so another machine sees what the main
- * agent wrote.
+ * agent wrote. In the main agent's session, `o` on a work item opens the item's agent in a Rex split on
+ * the right, starting one if none runs (../subagent's tabs).
  */
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { INCOMING_EVENT, type IncomingRequest } from "../session-info/links.ts";
-import { REPORT_SINK_EVENT, type ReportSinkRequest, shortPath } from "../subagent/store.ts";
+import { REPORT_SINK_EVENT, type ReportSinkRequest, shortPath, TABS_EVENT, type Tabs, type TabsRequest } from "../subagent/store.ts";
+import { latestRunningTab } from "../subagent/tabs.ts";
 import {
 	addNote,
+	agentBrief,
 	claimMain,
 	commitMessage,
 	entryDetail,
 	holdNotes,
 	isMainSession,
+	type ItemAgent,
+	itemAgent,
 	LOCK_FILE,
 	loadItems,
 	mainHolder,
@@ -40,6 +45,8 @@ import {
 	releaseMain,
 	removeNotes,
 	snapshot,
+	spawnedNote,
+	type StatusEntry,
 	stateDir,
 	statusList,
 	statusView,
@@ -56,6 +63,10 @@ const PUSH_TIMEOUT_MS = 60_000;
 const PULL_TIMEOUT_MS = 8_000;
 /** Subagent tabs drop notes as files, so they're looked for this often: for the footer, and to start a turn. */
 const NOTES_POLL_MS = 5_000;
+/** How Luan gets back from the agent's pane: Rex's default Focus Pane Left. */
+const BACK_KEY = "⌥⌘←";
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export default function agentState(pi: ExtensionAPI) {
 	const dir = stateDir();
@@ -139,6 +150,57 @@ export default function agentState(pi: ExtensionAPI) {
 	pi.events.on(REPORT_SINK_EVENT, (event) => {
 		if (main) (event as ReportSinkRequest).dir = dir;
 	});
+
+	/**
+	 * The tabs /status started for each work item. The main agent adds one to the item's `sessions` only
+	 * once it has read the note about it, and `o` again before that mustn't start another.
+	 */
+	const started = new Map<string, string[]>();
+
+	/** What ../subagent lets other extensions do with tabs, if it's loaded. */
+	function subagentTabs(): Tabs | undefined {
+		const request: TabsRequest = {};
+		pi.events.emit(TABS_EVENT, request);
+		return request.tabs;
+	}
+
+	/**
+	 * `o` on a work item in /status: the item's latest running subagent tab, or a new one, moved into a
+	 * split on the right of this pi's pane and focused. A new one is told the item, and a note tells the
+	 * main agent, which records it in the work file. Resolves to what to tell Luan.
+	 */
+	async function openAgent(context: ExtensionCommandContext, entry: StatusEntry): Promise<string> {
+		const session = process.env.REX_SESSION;
+		if (!session || !process.env.REX_BLOCK) throw new Error("o needs Rex, and this pi isn't in a Rex pane.");
+		const tabs = subagentTabs();
+		if (!tabs) throw new Error("o needs the subagent extension, which isn't loaded.");
+		let item: ItemAgent;
+		try {
+			item = itemAgent(dir, entry.key);
+		} catch (error) {
+			throw new Error(`Can't read work/${entry.key}.md: ${errorText(error)}`);
+		}
+		const running = latestRunningTab([...item.tabs, ...(started.get(item.slug) ?? [])], session);
+		if (running) {
+			const { name } = await tabs.showBeside(running.meta.id);
+			return `${name} (${running.meta.id}) is on the right; ${BACK_KEY} comes back.`;
+		}
+		let spawned: { id: string; name: string };
+		try {
+			spawned = await tabs.spawn(context, { name: item.slug, task: agentBrief(item), cwd: item.cwd, report: true });
+		} catch (error) {
+			throw new Error(`Couldn't start an agent for it: ${errorText(error)}`);
+		}
+		started.set(item.slug, [...(started.get(item.slug) ?? []), spawned.id]);
+		addNote(dir, spawnedNote(item, spawned));
+		footer();
+		try {
+			await tabs.showBeside(spawned.id);
+		} catch (error) {
+			throw new Error(`Started ${spawned.name} (${spawned.id}) in a tab of its own, but couldn't show it here: ${errorText(error)}`);
+		}
+		return `Started ${spawned.name} (${spawned.id}) on the right; ${BACK_KEY} comes back.`;
+	}
 
 	pi.on("session_start", (event, context) => {
 		ctx = context;
@@ -246,8 +308,30 @@ export default function agentState(pi: ExtensionAPI) {
 				else console.log(lines.join("\n"));
 				return;
 			}
-			const source: StatusSource = { title, load: () => statusList(loadItems(dir), { notes: notes() }), open: (entry) => entryDetail(dir, entry) };
+			/** The latest `o`, which closing /status waits for before it puts the agent back. */
+			let opening: Promise<unknown> | undefined;
+			const source: StatusSource = {
+				title,
+				load: () => statusList(loadItems(dir), { notes: notes() }),
+				open: (entry) => entryDetail(dir, entry),
+				...(main
+					? {
+							agent: (entry: StatusEntry) => {
+								const opened = openAgent(context, entry);
+								opening = opened;
+								return opened;
+							},
+						}
+					: {}),
+			};
 			await context.ui.custom<void>((tui, theme, keys, done) => new StatusScreen(tui, theme, keys, source, done), { overlay: true, overlayOptions: FULL_SCREEN });
+			// The split is for reading alongside /status: the agent goes back to its own tab, where it keeps running.
+			if (opening) {
+				await opening.catch(() => {});
+				await subagentTabs()
+					?.putBack()
+					.catch((error) => context.ui.notify(`Couldn't put the agent back in its own tab: ${errorText(error)}`, "warning"));
+			}
 		},
 	});
 }

@@ -418,10 +418,60 @@ export function workDetail(dir: string, slug: string, now = new Date()): Detail 
 	const header = [
 		{ label: "status", values: [item.status] },
 		{ label: "updated", values: item.updated ? [when !== item.updated ? `${item.updated} (${when})` : item.updated] : [] },
-		...["needs", "links", "sessions", "artifacts"].map((label) => ({ label, values: lists[label] ?? (fields[label] ? [fields[label]] : []) })),
+		...["needs", "links", "sessions", "artifacts", "cwd"].map((label) => ({ label, values: lists[label] ?? (fields[label] ? [fields[label]] : []) })),
 		{ label: "file", values: [file] },
 	].filter((row) => row.values.length > 0);
 	return { title: item.title, header, body: body.trim() || "(no notes in this file)" };
+}
+
+/** A work item as `o` in /status needs it, to open its agent or start one. */
+export interface ItemAgent {
+	slug: string;
+	title: string;
+	/** The work file's absolute path. */
+	file: string;
+	/** The subagent tabs in its `sessions`, in the order listed. */
+	tabs: string[];
+	/** Where a new agent for it starts: the file's `cwd` if that's a directory, else the home directory. */
+	cwd: string;
+}
+
+/**
+ * Subagent tab ids in a work file's `sessions`, which main.md asks to write as `subagent tab <id> (…)`.
+ * `subagent_tab id <id>`, as in a report's first line, counts too.
+ */
+export function sessionTabIds(sessions: string[]): string[] {
+	return sessions.flatMap((entry) => [...entry.matchAll(/\bsubagent[ _]tab (?:id )?([0-9a-f]{6})\b/gi)].map((match) => match[1]!.toLowerCase()));
+}
+
+export function itemAgent(dir: string, slug: string, home = os.homedir()): ItemAgent {
+	const file = path.join(dir, "work", `${slug}.md`);
+	const { fields, lists } = parseWorkFile(fs.readFileSync(file, "utf8"));
+	const named = fields.cwd ? path.resolve(home, fields.cwd.replace(/^~(?=\/|$)/, home)) : undefined;
+	const cwd = named && fs.statSync(named, { throwIfNoEntry: false })?.isDirectory() ? named : home;
+	return { slug, title: toItem(slug, fields).title, file, tabs: sessionTabIds(lists.sessions ?? (fields.sessions ? [fields.sessions] : [])), cwd };
+}
+
+/** The task of an agent /status starts for a work item that has none running. */
+export function agentBrief(item: ItemAgent): string {
+	return [
+		`You're the agent for the work item "${item.title}". Its file is ${item.file}: read it first, for what the item is, what was decided, and where things are.`,
+		"Luan opened you from /status to talk about this item, and he'll message you directly in this tab. Answer him here, and act within the item's scope.",
+		`Don't edit anything under ${path.dirname(item.file)}/: the main agent is the only one who writes the work files. Every answer you give also reaches the main agent as a note, so when something changes (a decision, an MR, a worktree, something Luan has to do), say so in your answer and it will update the file.`,
+		"Once you've read the file, say in two or three lines where the item stands, and wait for Luan.",
+	].join("\n\n");
+}
+
+/** The note that tells the main agent about a tab /status started, so it adds the tab to the work file. */
+export function spawnedNote(item: ItemAgent, tab: { id: string; name: string }, now = new Date()): Note {
+	return {
+		at: now.toISOString(),
+		from: "/status",
+		message: [
+			`Luan pressed o on work/${item.slug}.md in /status. No subagent tab of it was running, so /status started subagent tab ${tab.id} ("${tab.name}", a worker in ${item.cwd}) for him to talk to about the item directly.`,
+			`Add \`subagent tab ${tab.id} (${tab.name}; opened from /status for Luan to talk to)\` to the file's sessions. The tab reports to you like the ones you spawn, and it leaves the work files to you.`,
+		].join(" "),
+	};
 }
 
 const MEMORY_MAX_LINES = 200;

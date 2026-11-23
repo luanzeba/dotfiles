@@ -62,6 +62,20 @@ agent's session) unread notes.
   agent still reads it.
 - Esc goes back to the list, on the same item; Esc or q there closes `/status`, and q closes it from a
   work file or note too.
+- **`o` on a work item opens its agent** in a Rex split on the right of the main agent, focused, so you
+  can message it while you read; `/status` stays open on the left. Only in the main agent's session,
+  in Rex. Rex's Focus Pane Left (⌥⌘← by default) comes back; Esc would interrupt the agent, so it's
+  not the way back.
+  - The agent is the item's subagent tab that was active last, of those its `sessions` lists as
+    `subagent tab <id>` and that still run in this Rex session. Its pane moves out of its own tab into
+    the split (`../subagent`, "For other extensions"); `o` again just focuses it, and `o` on another
+    item puts it back first.
+  - With none running, `o` starts a worker tab for the item, with `report: true`, in the file's `cwd`
+    or your home. Its brief: it's the agent for that item, read the work file first, you'll message
+    it in its tab, stay within the item, and leave `work/` to the main agent, which gets every answer.
+    A note from `/status` gives the main agent its id, to add to the file's `sessions`.
+  - Closing `/status` puts the agent back in a tab of its own, where it keeps running. Its answers
+    reach the main agent as notes either way.
 - The list reads the work files again every 3 seconds and when you come back to it, so in the main
   agent's clone it shows what the main agent writes while it's open. Elsewhere it shows what the pull
   brought; open `/status` again to pull again.
@@ -87,13 +101,14 @@ title: A name you recognize
 status: active        # active, waiting (on someone else), landed, cleaned, dropped
 updated: 2026-11-13
 needs: Review the diff   # only while you have to act
+cwd: ~/beta/x         # where work on it happens; `o` in /status starts its agent there
 links: […]            # MRs, Linear, URLs
-sessions: […]         # pi sessions, children's too
+sessions: […]         # pi sessions, children's too; a tab as `subagent tab <id> (…)`
 artifacts: […]        # worktrees, workspaces, prototypes, demos, tmp folders
 ```
 
 `/status` lists items by `title`, `status`, `updated`, and `needs`, and shows the lists in a work file's
-header; they're for the agent and for cleanup.
+header; they're for the agent and for cleanup. `o` reads `sessions` and `cwd`.
 
 `.pending/` ignores itself, so it stays out of git in any state repo. It also holds `main.json`, the pid
 of the pi that has the main agent's role in this clone: another pi started there (a new Rex tab in the

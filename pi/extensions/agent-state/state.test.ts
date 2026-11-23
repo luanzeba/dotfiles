@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import {
 	addNote,
+	agentBrief,
 	age,
 	claimMain,
 	commitMessage,
@@ -13,6 +14,7 @@ import {
 	group,
 	holdNotes,
 	isMainSession,
+	itemAgent,
 	keepSelection,
 	LOCK_FILE,
 	loadItems,
@@ -27,7 +29,9 @@ import {
 	readNotes,
 	releaseMain,
 	removeNotes,
+	sessionTabIds,
 	snapshot,
+	spawnedNote,
 	stateDir,
 	statusList,
 	statusView,
@@ -301,4 +305,40 @@ test("commit messages name the changed paths", () => {
 	const paths = ["work/a.md", "work/b.md", "memory/new.md"];
 	assert.equal(commitMessage(paths), "Update work/a.md, work/b.md, memory/new.md");
 	assert.equal(commitMessage([...paths, "x", "y"]), "Update work/a.md, work/b.md, memory/new.md and 2 more");
+});
+
+test("an item's agent: its subagent tabs from sessions, and where a new one starts", () => {
+	assert.deepEqual(
+		sessionTabIds([
+			"subagent tab 5b2eb8 (adr-16-oam-review; read-only, kept idle)",
+			"01a1d6fc-9761-7744-afe9-193cc7416c6f (subagent tab EC35B1, config-service-check; read-only report)",
+			"Subagent_tab id 30dc67, then subagent tab 247a1b",
+			"subagent tab 12345 (too short)",
+			"01a1b2eb-0000 (what it did)",
+		]),
+		["5b2eb8", "ec35b1", "30dc67", "247a1b"],
+	);
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), "agent-state-home-"));
+	fs.mkdirSync(path.join(home, "repo"));
+	const dir = repo({
+		"work/fix.md": "---\ntitle: Fix login\ncwd: ~/repo\nsessions:\n  - subagent tab aaaaaa (impl)\n  - subagent tab bbbbbb (review)\n---\n",
+		"work/gone.md": "---\ntitle: Gone\ncwd: ~/nowhere\nsessions: [subagent tab cccccc (x)]\n---\n",
+		"work/bare.md": "Just notes.\n",
+	});
+	assert.deepEqual(itemAgent(dir, "fix", home), { slug: "fix", title: "Fix login", file: path.join(dir, "work", "fix.md"), tabs: ["aaaaaa", "bbbbbb"], cwd: path.join(home, "repo") });
+	assert.deepEqual([itemAgent(dir, "gone", home).cwd, itemAgent(dir, "gone", home).tabs], [home, ["cccccc"]], "a cwd that isn't a directory falls back to home");
+	assert.deepEqual([itemAgent(dir, "bare", home).title, itemAgent(dir, "bare", home).tabs, itemAgent(dir, "bare", home).cwd], ["bare", [], home]);
+	assert.throws(() => itemAgent(dir, "missing", home), /ENOENT/);
+	assert.ok(workDetail(dir, "fix").header.some((row) => row.label === "cwd" && row.values[0] === "~/repo"), "the header shows the cwd");
+
+	const item = itemAgent(dir, "fix", home);
+	const brief = agentBrief(item);
+	assert.ok(brief.includes('"Fix login"') && brief.includes(item.file), "it's told the item and its file");
+	assert.ok(brief.includes(`Don't edit anything under ${path.join(dir, "work")}/`), "the main agent writes work files");
+	const note = spawnedNote(item, { id: "dddddd", name: "fix" }, new Date("2026-11-13T12:00:00Z"));
+	assert.equal(note.from, "/status");
+	assert.equal(note.at, "2026-11-13T12:00:00.000Z");
+	assert.match(note.message, /work\/fix\.md/);
+	assert.match(note.message, /Add `subagent tab dddddd \(fix; opened from \/status for Luan to talk to\)` to the file's sessions/);
+	assert.deepEqual(sessionTabIds([/`(subagent tab [^`]+)`/.exec(note.message)![1]!]), ["dddddd"], "what it asks for is what o reads back");
 });

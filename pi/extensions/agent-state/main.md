@@ -47,9 +47,11 @@ title: A name Luan recognizes
 status: active   # active, waiting (on someone else), landed, cleaned, dropped
 updated: 2026-11-13
 needs: Review the diff with `hunk diff` in ~/beta/x/.worktrees/y   # only while Luan has to act
+cwd: ~/beta/x/.worktrees/y   # where work on it happens, if anywhere
 links:
   - https://gitlab.beta.team/…/merge_requests/123
 sessions:
+  - subagent tab 5b2eb8 (x-impl; what it does)
   - 01a1b2eb-… (what it did)
 artifacts:
   - ~/beta/x/.worktrees/y (worktree)
@@ -64,6 +66,10 @@ tabs, remove its artifacts, keep its sessions and links, and set `status: cleane
 read-only check, goes straight to `cleaned` when it's done. Clean up what you tracked on your own. For
 leftovers you didn't track, such as old worktrees and explorations under `~/beta`, show Luan the first
 batch before deleting anything. Once he has approved one, clean up similar leftovers yourself.
+
+Write each subagent tab in `sessions` as `subagent tab <id> (<name>; what it does)`, and keep `cwd`
+current: `o` in `/status` uses both to open the item's tab next to you for Luan to message, or to start
+one there.
 
 ## Memory
 
