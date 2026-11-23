@@ -274,7 +274,7 @@ async function runReviseCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext, 
 
 	if (action === "copy") {
 		if (copied) {
-			ctx.ui.notify("Copied edited markdown to clipboard", "success");
+			ctx.ui.notify("Copied edited markdown to clipboard", "info");
 		} else {
 			ctx.ui.notify(`Failed to copy to clipboard: ${copyError}`, "error");
 		}
@@ -282,7 +282,7 @@ async function runReviseCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext, 
 	}
 
 	if (action === "continue") {
-		ctx.ui.notify(sendResult?.queued ? "Queued edited markdown as follow-up" : "Sent edited markdown back to assistant", "success");
+		ctx.ui.notify(sendResult?.queued ? "Queued edited markdown as follow-up" : "Sent edited markdown back to assistant", "info");
 		return;
 	}
 
@@ -291,7 +291,7 @@ async function runReviseCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext, 
 			sendResult.queued
 				? "Copied edited markdown and queued as follow-up"
 				: "Copied edited markdown and sent to assistant",
-			"success",
+			"info",
 		);
 		return;
 	}
