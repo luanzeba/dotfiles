@@ -35,7 +35,7 @@ import {
 	updateMeta,
 	writeMeta,
 } from "./store.ts";
-import { checkoutHelp, createCheckout, rexWindowArgs, slug, type TabReport, tabReport, tabsReportingTo, waitForTabs } from "./tabs.ts";
+import { checkoutHelp, createCheckout, parseBlocks, type RexBlock, rexWindowArgs, slug, tabBlock, type TabReport, tabReport, tabsReportingTo, waitForTabs } from "./tabs.ts";
 
 const AGENTS_DIR = fileURLToPath(new URL("./agents", import.meta.url));
 const CHILD_EXTENSION = fileURLToPath(new URL("./child.ts", import.meta.url));
@@ -226,10 +226,25 @@ export default function subagents(pi: ExtensionAPI) {
 		return { dir, meta };
 	}
 
+	/** The Rex session's blocks, or undefined when Rex doesn't answer. */
+	async function rexBlocks(session: string): Promise<RexBlock[] | undefined> {
+		const listed = await pi.exec("rex", ["block", "ls", "-s", session, "--json"], { timeout: 10_000 });
+		if (listed.code !== 0 || listed.killed) return undefined;
+		try {
+			return parseBlocks(listed.stdout);
+		} catch {
+			return undefined;
+		}
+	}
+
 	async function stopTab(dir: string, meta: Meta): Promise<string> {
 		const state = readState(dir);
 		const status = tabStatus(meta, state);
-		if (meta.rex) await pi.exec("rex", ["window", "close", "-s", meta.rex.session, meta.rex.window], { timeout: 10_000 });
+		// Its pane, wherever it is now: it may have moved out of the window it opened in.
+		if (meta.rex) {
+			const { session, window, block } = meta.rex;
+			await pi.exec("rex", block ? ["block", "close", "-s", session, block] : ["window", "close", "-s", session, window], { timeout: 10_000 });
+		}
 		updateMeta(dir, { stoppedAt: new Date().toISOString() });
 		// Closing the tab hangs up on pi; make sure it went. A pid from a tab that already ended may
 		// belong to something else by now, so leave it alone.
@@ -282,8 +297,11 @@ export default function subagents(pi: ExtensionAPI) {
 		const label = `sub:${slug(meta.name)}`;
 		const opened = await pi.exec("rex", rexWindowArgs({ session: rexSession, label, cwd: childCwd, env, command }), { timeout: 15_000 });
 		let window: string | undefined;
+		let block: string | undefined;
 		try {
-			window = JSON.parse(opened.stdout).window_id;
+			const created = JSON.parse(opened.stdout) as { window_id?: string; block_ids?: string[] };
+			window = created.window_id;
+			block = created.block_ids?.[0];
 		} catch {
 			// reported below
 		}
@@ -291,7 +309,7 @@ export default function subagents(pi: ExtensionAPI) {
 			const reason = (opened.stderr || opened.stdout).trim() || `rex exited with ${opened.code}`;
 			throw new Error([`Couldn't open the Rex tab: ${reason}`, ...(checkout ? [checkoutHelp(checkout)] : [])].join("\n"));
 		}
-		updateMeta(dir, { rex: { session: rexSession, window, openedAt: new Date().toISOString() } });
+		updateMeta(dir, { rex: { session: rexSession, window, ...(block ? { block } : {}), openedAt: new Date().toISOString() } });
 		refreshWidget();
 		return [
 			`Started ${meta.name} (id ${meta.id}) in Rex tab "${label}" on ${modelSpec(model)} (${model.thinking}), working in ${shortPath(childCwd)}.`,
@@ -622,8 +640,12 @@ export default function subagents(pi: ExtensionAPI) {
 			if (action === "Stop it") {
 				ctx.ui.notify(await stopTab(tab.dir, tab.meta), "info");
 			} else if (action === "Show its tab" && tab.meta.rex) {
+				const { session, window } = tab.meta.rex;
+				// Its pane may have moved to another window, such as the main agent's.
+				const blocks = await rexBlocks(session);
+				const current = (blocks && tabBlock(tab.meta.rex, blocks)?.window) ?? window;
 				// Switching tabs in the app needs Rex's Remote Control; say where it is otherwise.
-				const shown = await pi.exec("rex", ["do", "session.select", `session_id=${tab.meta.rex.session}`, `window_id=${tab.meta.rex.window}`], { timeout: 5_000 });
+				const shown = await pi.exec("rex", ["do", "session.select", `session_id=${session}`, `window_id=${current}`], { timeout: 5_000 });
 				if (shown.code !== 0) ctx.ui.notify(`It's the "sub:${slug(tab.meta.name)}" tab in this Rex session. (${(shown.stderr || shown.stdout).trim()})`, "info");
 			} else if (action) {
 				ctx.ui.notify(shortPath(runFiles(tab.dir).session), "info");

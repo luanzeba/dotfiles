@@ -131,7 +131,7 @@ Every child gets `~/.pi/agent/subagents/<id>/`. A headless child has only `sessi
 |---|---|---|
 | `session.jsonl` | the child's pi | the full transcript, and the answer if the parent is gone |
 | `scratch/` | child | its own files, and its `PI_TODO_PATH` |
-| `meta.json` | parent, tabs only | name, agent, model, cwd, parent session, whether it reports, Rex tab, checkout, stop time |
+| `meta.json` | parent, tabs only | name, agent, model, cwd, parent session, whether it reports, Rex tab and pane, checkout, stop time |
 | `state.json` | the tab's pi | busy, idle, or exited; pid; whether it started; its latest answer |
 | `inbox/` | parent, tabs only | messages waiting for the tab |
 | `checkout/` | parent | the isolated workspace or worktree |
@@ -146,7 +146,9 @@ Nothing is pruned yet.
   project trust decision (`--approve` or `--no-approve`), so a tab doesn't stop at pi's trust prompt
   in a checkout with `.pi` or `.agents/skills`. A child anywhere else, subdirectories included, gets
   the decision pi makes for that directory.
-- Tabs only end with `stop`, `/subagents`, or closing the tab.
+- Tabs only end with `stop`, `/subagents`, or closing the tab. `meta.json` records the tab's pane as
+  well as the window it opened in, so `stop` closes the pane wherever it moved, and `/subagents`
+  switches to the window that has it.
 
 ## Not in v1
 

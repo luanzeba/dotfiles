@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { loadAgents, parseAgent } from "./agents.ts";
 import { systemPrompt, taskPrompt } from "./prompt.ts";
 import { enqueue, type Meta, newRunDir, runFiles, START_TIMEOUT_MS, type State, updateMeta, writeMeta, writeState } from "./store.ts";
-import { checkoutHelp, createCheckout, type Exec, slug, tabReport, tabsReportingTo, waitForTabs } from "./tabs.ts";
+import { checkoutHelp, createCheckout, type Exec, parseBlocks, slug, tabBlock, tabReport, tabsReportingTo, waitForTabs } from "./tabs.ts";
 
 process.env.PI_CODING_AGENT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-tabs-"));
 const tmp = (prefix: string) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -139,4 +139,30 @@ test("the main agent takes on its live reporting tabs from any session, not stop
 	tab({ reportTo: undefined }, {});
 	assert.deepEqual(tabsReportingTo("/state", now).sort(), [idle, busy, starting].sort());
 	assert.deepEqual(tabsReportingTo("/elsewhere", now), []);
+});
+
+test("a tab's pane is the block it recorded wherever it moved, or for an older tab the only one in its window", () => {
+	const blocks = parseBlocks(
+		JSON.stringify({
+			blocks: [
+				{ block_id: "block:main", placement: "placed", window_id: "window:main" },
+				{ block_id: "block:tab", placement: "placed", window_id: "window:main" },
+				{ block_id: "block:old", placement: "placed", window_id: "window:old" },
+				{ block_id: "block:away", placement: "detached" },
+				{ label: "no id" },
+			],
+		}),
+	);
+	assert.deepEqual(blocks, [
+		{ block: "block:main", window: "window:main" },
+		{ block: "block:tab", window: "window:main" },
+		{ block: "block:old", window: "window:old" },
+		{ block: "block:away" },
+	]);
+	const rex = { session: "s", window: "window:gone", openedAt: "t" };
+	assert.deepEqual(tabBlock({ ...rex, block: "block:tab" }, blocks), { block: "block:tab", window: "window:main" }, "moved beside the main agent");
+	assert.equal(tabBlock({ ...rex, block: "block:closed" }, blocks), undefined);
+	assert.deepEqual(tabBlock({ ...rex, window: "window:old" }, blocks), { block: "block:old", window: "window:old" });
+	assert.equal(tabBlock({ ...rex, window: "window:main" }, blocks), undefined, "a window with several panes doesn't say which");
+	assert.equal(tabBlock(rex, blocks), undefined);
 });

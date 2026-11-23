@@ -88,6 +88,31 @@ export function rexWindowArgs(options: {
 	];
 }
 
+/** A Rex block (pane) as `rex block ls --json` lists it; a detached one has no window. */
+export interface RexBlock {
+	block: string;
+	window?: string;
+}
+
+export function parseBlocks(json: string): RexBlock[] {
+	const listed = JSON.parse(json) as { blocks?: { block_id?: unknown; placement?: unknown; window_id?: unknown }[] };
+	return (listed.blocks ?? []).flatMap((entry) =>
+		typeof entry.block_id === "string"
+			? [{ block: entry.block_id, ...(entry.placement === "placed" && typeof entry.window_id === "string" ? { window: entry.window_id } : {}) }]
+			: [],
+	);
+}
+
+/**
+ * A tab's block among `blocks`: the one recorded, or for a tab from before blocks were recorded, the
+ * only block in the window it opened in. Undefined when it's gone.
+ */
+export function tabBlock(rex: NonNullable<Meta["rex"]>, blocks: RexBlock[]): RexBlock | undefined {
+	if (rex.block) return blocks.find((entry) => entry.block === rex.block);
+	const inWindow = blocks.filter((entry) => entry.window === rex.window);
+	return inWindow.length === 1 ? inWindow[0] : undefined;
+}
+
 export interface TabReport {
 	dir: string;
 	meta: Meta;

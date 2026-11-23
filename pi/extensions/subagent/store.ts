@@ -43,7 +43,12 @@ export interface Meta {
 	 */
 	reportTo?: string;
 	createdAt: string;
-	rex?: { session: string; window: string; openedAt: string };
+	/**
+	 * Where the tab is in Rex: its session, the window it opened in, and its block (pane). The block is
+	 * what to look for, as it can move to another window (../agent-state's /status shows it beside
+	 * the main agent). Tabs from before the block was recorded have only the window.
+	 */
+	rex?: { session: string; window: string; block?: string; openedAt: string };
 	checkout?: Checkout;
 	stoppedAt?: string;
 }
