@@ -141,10 +141,14 @@ export function tabReport(dir: string, now = Date.now()): TabReport | undefined 
 }
 
 /**
- * The main agent's live tabs, whichever of its sessions spawned them: those reporting to `stateDir`
- * that are busy, idle, or still starting. Tabs that ended without a stop (closed by hand, a crash, a
- * reboot) are left out.
+ * Busy, idle, or still starting. Not one that ended without a stop (closed by hand, a crash, a reboot),
+ * or that hasn't checked in long after it opened.
  */
+export function isRunning(tab: TabReport): boolean {
+	return tab.status === "busy" || tab.status === "idle" || (tab.status === "starting" && !tab.failedToStart);
+}
+
+/** The main agent's running tabs, whichever of its sessions spawned them: those reporting to `stateDir`. */
 export function tabsReportingTo(stateDir: string, now = Date.now()): string[] {
 	let names: string[];
 	try {
@@ -154,9 +158,21 @@ export function tabsReportingTo(stateDir: string, now = Date.now()): string[] {
 	}
 	return names.filter(isRunId).flatMap((id) => {
 		const tab = tabReport(runDir(id), now);
-		const live = tab?.status === "busy" || tab?.status === "idle" || (tab?.status === "starting" && !tab.failedToStart);
-		return tab && live && tab.meta.reportTo === stateDir ? [tab.dir] : [];
+		return tab && isRunning(tab) && tab.meta.reportTo === stateDir ? [tab.dir] : [];
 	});
+}
+
+/**
+ * Of the tabs with these ids, the running one in Rex session `session` that was active last: by its
+ * pi's latest change of state, or when it opened.
+ */
+export function latestRunningTab(ids: string[], session: string, now = Date.now()): TabReport | undefined {
+	const tabs = [...new Set(ids)].filter(isRunId).flatMap((id) => {
+		const tab = tabReport(runDir(id), now);
+		return tab && isRunning(tab) && tab.meta.rex?.session === session ? [tab] : [];
+	});
+	const active = (tab: TabReport) => Date.parse(tab.state?.updatedAt ?? tab.meta.rex!.openedAt) || 0;
+	return tabs.sort((a, b) => active(b) - active(a))[0];
 }
 
 /** Poll until every tab has finished, the time is up, or the wait is aborted. */

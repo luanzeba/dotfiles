@@ -75,6 +75,22 @@ of it.
   isn't listening (between sessions, restarting) gets it on a retry every 10 seconds while the tab is
   idle; a parent that never comes back still has `wait`.
 
+### For other extensions
+
+An extension in the same pi emits `subagent:tabs` (`TABS_EVENT` in `store.ts`) with `{}` and gets back
+`tabs`, to spawn a worker tab of this session and to show a tab beside its own pane.
+`../agent-state`'s `/status` uses it for `o`, which opens a work item's agent next to the main agent.
+
+- **`spawn(ctx, {name, task, cwd, report?})`** opens a tab as the tool's `spawn` does, and an entry in
+  the session stands in for the tool result that finds it again after a restart. It counts toward the
+  session's 12 tabs.
+- **`showBeside(id)`** moves the tab's pane into a split on the right of this pi's own pane, and
+  focuses it. Its pi keeps running, and its own tab closes now that it's empty. A tab already beside
+  it just gets focus; one that `showBeside` moved there before goes back first.
+- **`putBack()`** moves the tabs `showBeside` moved back into tabs of their own, each a new
+  `sub:<name>` at the end of the tab bar. Rex opens a tab only with a new pane in it, so a throwaway
+  pane holds the tab until the moved one is in. Panes you put beside it yourself stay.
+
 ### Isolation
 
 `isolate: true` gives the child its own checkout of `cwd`'s repository, in the run directory:

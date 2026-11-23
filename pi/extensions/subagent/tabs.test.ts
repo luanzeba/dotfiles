@@ -6,8 +6,8 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { loadAgents, parseAgent } from "./agents.ts";
 import { systemPrompt, taskPrompt } from "./prompt.ts";
-import { enqueue, type Meta, newRunDir, runFiles, START_TIMEOUT_MS, type State, updateMeta, writeMeta, writeState } from "./store.ts";
-import { checkoutHelp, createCheckout, type Exec, parseBlocks, slug, tabBlock, tabReport, tabsReportingTo, waitForTabs } from "./tabs.ts";
+import { enqueue, type Meta, newRunDir, runFiles, START_TIMEOUT_MS, type State, updateMeta, writeJson, writeMeta, writeState } from "./store.ts";
+import { checkoutHelp, createCheckout, type Exec, latestRunningTab, parseBlocks, slug, tabBlock, tabReport, tabsReportingTo, waitForTabs } from "./tabs.ts";
 
 process.env.PI_CODING_AGENT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-tabs-"));
 const tmp = (prefix: string) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -165,4 +165,26 @@ test("a tab's pane is the block it recorded wherever it moved, or for an older t
 	assert.deepEqual(tabBlock({ ...rex, window: "window:old" }, blocks), { block: "block:old", window: "window:old" });
 	assert.equal(tabBlock({ ...rex, window: "window:main" }, blocks), undefined, "a window with several panes doesn't say which");
 	assert.equal(tabBlock(rex, blocks), undefined);
+});
+
+test("of a work item's tabs, the running one in this Rex session that was active last", () => {
+	const now = Date.parse("2026-11-13T12:00:00Z");
+	const tab = (extra: Partial<Meta>, state?: Partial<State>) => {
+		const { id, dir } = newRunDir();
+		writeMeta(dir, { id, name: id, agent: "worker", cwd: "/w", model: "p/m", thinking: "high", parent: "s1", createdAt: "2026-11-13T11:59:30Z", rex: { session: "rex:1", window: "w", openedAt: "2026-11-13T11:59:30Z" }, ...extra });
+		// writeState would stamp the time of writing.
+		if (state) writeJson(runFiles(dir).state, { state: "idle", pid: process.pid, started: true, ...state });
+		return id;
+	};
+	const older = tab({}, { updatedAt: "2026-11-13T10:00:00Z" });
+	const newer = tab({}, { state: "busy", updatedAt: "2026-11-13T11:00:00Z" });
+	const elsewhere = tab({ rex: { session: "rex:2", window: "w", openedAt: "2026-11-13T11:59:30Z" } }, { updatedAt: "2026-11-13T11:30:00Z" });
+	const stopped = tab({ stoppedAt: "2026-11-13T11:45:00Z" }, { updatedAt: "2026-11-13T11:45:00Z" });
+	const ended = tab({}, { pid: 99_999_999, updatedAt: "2026-11-13T11:50:00Z" });
+	const starting = tab({});
+	assert.equal(latestRunningTab([older, newer, "not-an-id", "abcdef"], "rex:1", now)?.meta.id, newer);
+	assert.equal(latestRunningTab([older, stopped, ended, elsewhere], "rex:1", now)?.meta.id, older, "stopped, ended, and other sessions' tabs don't count");
+	assert.equal(latestRunningTab([older, starting], "rex:1", now)?.meta.id, starting, "one still starting counts from when it opened");
+	assert.equal(latestRunningTab([starting], "rex:1", now + START_TIMEOUT_MS + 60_000), undefined, "not one stuck at its start");
+	assert.equal(latestRunningTab([], "rex:1", now), undefined);
 });

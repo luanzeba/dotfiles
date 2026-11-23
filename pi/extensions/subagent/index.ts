@@ -31,6 +31,9 @@ import {
 	runFiles,
 	shortPath,
 	subagentsRoot,
+	TABS_EVENT,
+	type Tabs,
+	type TabsRequest,
 	tabStatus,
 	updateMeta,
 	writeMeta,
@@ -53,6 +56,8 @@ const MIN_OUTPUT = 2_000;
 const WAIT_DEFAULT_S = 30 * 60;
 const WAIT_MAX_S = 4 * 60 * 60;
 const WIDGET = "subagents";
+/** A tab another extension spawned (Tabs.spawn), which has no tool result to find it again by. */
+const SPAWNED_TYPE = "subagent-tab";
 
 const runLimited = limiter(MAX_PARALLEL);
 
@@ -74,6 +79,18 @@ interface RunDetails {
 
 /** A spawn records its id here, so the session can find its tabs again after a restart. */
 type TabDetails = { id: string } | undefined;
+
+/** What spawn takes: the tool's parameters, or another extension's (Tabs.spawn). */
+interface SpawnParams {
+	name?: string;
+	task?: string;
+	agent?: string;
+	cwd?: string;
+	isolate?: boolean;
+	report?: boolean;
+	model?: string;
+	thinking?: string;
+}
 
 function firstLine(text: string, max: number): string {
 	const line = text.trim().split("\n")[0]!.trim();
@@ -191,14 +208,20 @@ export default function subagents(pi: ExtensionAPI) {
 		return [...tabDirs].flatMap((dir) => tabReport(dir) ?? []);
 	}
 
-	/** Tabs this session spawned, from its own tool results: spawn returns the id in its details. */
+	/**
+	 * Tabs this session spawned, from its own tool results, where spawn returns the id in its details,
+	 * and from the entries Tabs.spawn adds.
+	 */
 	function spawnedTabs(ctx: ExtensionContext): Set<string> {
 		const dirs = new Set<string>();
 		for (const entry of ctx.sessionManager.getEntries()) {
-			if (entry.type !== "message") continue;
-			const message = entry.message as { role?: string; toolName?: string; details?: { id?: unknown } };
-			const id = message.details?.id;
-			if (message.role === "toolResult" && message.toolName === "subagent_tab" && typeof id === "string" && isRunId(id)) dirs.add(runDir(id));
+			let id: unknown;
+			if (entry.type === "custom" && entry.customType === SPAWNED_TYPE) id = (entry.data as TabDetails)?.id;
+			else if (entry.type === "message") {
+				const message = entry.message as { role?: string; toolName?: string; details?: { id?: unknown } };
+				if (message.role === "toolResult" && message.toolName === "subagent_tab") id = message.details?.id;
+			}
+			if (typeof id === "string" && isRunId(id)) dirs.add(runDir(id));
 		}
 		return dirs;
 	}
@@ -226,16 +249,14 @@ export default function subagents(pi: ExtensionAPI) {
 		return { dir, meta };
 	}
 
-	/** The Rex session's blocks, or undefined when Rex doesn't answer. */
-	async function rexBlocks(session: string): Promise<RexBlock[] | undefined> {
-		const listed = await pi.exec("rex", ["block", "ls", "-s", session, "--json"], { timeout: 10_000 });
-		if (listed.code !== 0 || listed.killed) return undefined;
-		try {
-			return parseBlocks(listed.stdout);
-		} catch {
-			return undefined;
-		}
+	/** Run rex for its output; a failure rejects with rex's first line about it. */
+	async function rex(args: string[]): Promise<string> {
+		const result = await pi.exec("rex", args, { timeout: 10_000 });
+		if (result.code === 0 && !result.killed) return result.stdout;
+		throw new Error(result.killed ? `rex ${args[0]} timed out` : (result.stderr || result.stdout).trim().split("\n")[0] || `rex ${args[0]} exited with ${result.code}`);
 	}
+
+	const rexBlocks = async (session: string): Promise<RexBlock[]> => parseBlocks(await rex(["block", "ls", "-s", session, "--json"]));
 
 	async function stopTab(dir: string, meta: Meta): Promise<string> {
 		const state = readState(dir);
@@ -337,6 +358,126 @@ export default function subagents(pi: ExtensionAPI) {
 		adopted = true;
 		for (const dir of tabsReportingTo(sink)) tabDirs.add(dir);
 	}
+
+	/** Open a tab as subagent_tab spawn does. Returns its id and name, and what to tell the model. */
+	async function spawnTab(ctx: ExtensionContext, params: SpawnParams): Promise<{ id: string; name: string; text: string }> {
+		const rexSession = process.env.REX_SESSION;
+		if (!rexSession) throw new Error("subagent_tab needs Rex, and this pi isn't running in a Rex terminal. Use the subagent tool for a headless child.");
+		const task = params.task?.trim();
+		if (!task) throw new Error("spawn needs a task.");
+		const agent = findAgent(params.agent);
+		const cwd = resolveCwd(ctx.cwd, params.cwd);
+		const model = await resolveModel(ctx, agent, params.model, params.thinking);
+		// Calls in one message run in parallel. Nothing awaits between this check and
+		// tabDirs.add, where the new tab counts as starting, so they can't both pass it.
+		if (sessionTabs().filter(isLive).length >= MAX_TABS) throw new Error(`${MAX_TABS} tabs are already running in this session; stop one first.`);
+		const { id, dir } = newRunDir();
+		const meta: Meta = {
+			id,
+			name: firstLine(params.name || task, 40),
+			agent: agent.name,
+			cwd,
+			model: modelSpec(model),
+			thinking: model.thinking,
+			parent: ctx.sessionManager.getSessionId(),
+			createdAt: new Date().toISOString(),
+			...(params.report ? { report: true } : {}),
+		};
+		const sink = params.report ? reportSink() : undefined;
+		if (sink) meta.reportTo = sink;
+		writeMeta(dir, meta);
+		tabDirs.add(dir);
+		try {
+			return { id, name: meta.name, text: await openTab(ctx, dir, meta, { agent, model, task, rexSession, isolate: !!params.isolate }) };
+		} catch (error) {
+			// A run that never got a tab mustn't look like one that is starting.
+			updateMeta(dir, { stoppedAt: new Date().toISOString() });
+			throw error;
+		}
+	}
+
+	/** The panes showBeside moved beside this pi's own, with their tabs' names: putBack moves them back and leaves the rest alone. */
+	const moved = new Map<string, string>();
+
+	/** This pi's Rex session and pane, which tabs are shown beside. */
+	function ownPane(): { session: string; anchor: string } {
+		const session = process.env.REX_SESSION;
+		const anchor = process.env.REX_BLOCK;
+		if (!session || !anchor) throw new Error("This pi isn't in a Rex pane, so it has nothing to show a tab beside.");
+		return { session, anchor };
+	}
+
+	async function showBeside(id: string): Promise<{ name: string }> {
+		const { session, anchor } = ownPane();
+		const tab = tabReport(tabOf(id).dir)!;
+		const { dir, meta } = tab;
+		if (!isLive(tab)) throw new Error(`${meta.name} (${meta.id}) has ${tab.status}.`);
+		if (!meta.rex) throw new Error(`${meta.name} (${meta.id}) has no Rex tab yet.`);
+		if (meta.rex.session !== session) throw new Error(`${meta.name} (${meta.id}) runs in another Rex session.`);
+		const blocks = await rexBlocks(session);
+		const window = blocks.find((entry) => entry.block === anchor)?.window;
+		if (!window) throw new Error("Can't find this pi's own Rex pane.");
+		const pane = tabBlock(meta.rex, blocks);
+		if (!pane) {
+			const { block, window: opened } = meta.rex;
+			const why = !block && blocks.some((entry) => entry.window === opened) ? "its tab has more than one pane, and it's too old to have recorded which is its own" : "its Rex pane is gone";
+			throw new Error(`Can't show ${meta.name} (${meta.id}): ${why}.`);
+		}
+		if (!meta.rex.block) updateMeta(dir, { rex: { ...meta.rex, block: pane.block } });
+		// Already beside it, or put there by hand: leave the layout alone.
+		if (pane.window !== window) {
+			await putBackFrom(session, anchor, window, blocks);
+			await rex(["move", "-s", session, pane.block, "right", anchor]);
+			moved.set(pane.block, meta.name);
+		}
+		await rex(["focus", "-s", session, pane.block]);
+		return { name: meta.name };
+	}
+
+	async function putBack(): Promise<void> {
+		if (moved.size === 0) return;
+		const { session, anchor } = ownPane();
+		const blocks = await rexBlocks(session);
+		const window = blocks.find((entry) => entry.block === anchor)?.window;
+		if (window) await putBackFrom(session, anchor, window, blocks);
+	}
+
+	/** The panes showBeside moved go from `window`, the anchor's, to tabs of their own. Ones moved on by hand stay where they are. */
+	async function putBackFrom(session: string, anchor: string, window: string, blocks: RexBlock[]): Promise<void> {
+		const beside = [...moved].filter(([block]) => blocks.some((entry) => entry.block === block && entry.window === window));
+		moved.clear();
+		if (beside.length === 0) return;
+		// A pane takes focus along if it has it, and its new tab would become the one shown.
+		await rex(["focus", "-s", session, anchor]);
+		for (const [block, name] of beside) {
+			// Rex makes a tab only with a new pane in it, so the tab starts with one that leaves once the
+			// tab's own pane is in.
+			const created = JSON.parse(
+				await rex(["window", "new", "-s", session, `sub:${slug(name)}`, "--focus=false", "--shell=none", "--json", "--", "sleep", "60"]),
+			) as { block_ids?: string[] };
+			const placeholder = created.block_ids?.[0];
+			if (!placeholder) throw new Error("rex window new returned no pane");
+			try {
+				await rex(["move", "-s", session, block, "right", placeholder]);
+			} finally {
+				await rex(["block", "close", "-s", session, placeholder]).catch(() => {});
+			}
+		}
+	}
+
+	const tabs: Tabs = {
+		spawn: async (ctx, options) => {
+			const spawned = await spawnTab(ctx, options);
+			// The tool's spawn is found again by its tool result; this one has none.
+			pi.appendEntry<TabDetails>(SPAWNED_TYPE, { id: spawned.id });
+			return spawned;
+		},
+		showBeside,
+		putBack,
+	};
+	pi.events.on(TABS_EVENT, (event) => {
+		(event as TabsRequest).tabs = tabs;
+	});
 
 	pi.on("session_start", (_event, ctx) => {
 		tabDirs = spawnedTabs(ctx);
@@ -537,39 +678,8 @@ export default function subagents(pi: ExtensionAPI) {
 			const text = (value: string, details: TabDetails = undefined) => ({ content: [{ type: "text" as const, text: value }], details });
 
 			if (params.action === "spawn") {
-				const rexSession = process.env.REX_SESSION;
-				if (!rexSession) throw new Error("subagent_tab needs Rex, and this pi isn't running in a Rex terminal. Use the subagent tool for a headless child.");
-				const task = params.task?.trim();
-				if (!task) throw new Error("spawn needs a task.");
-				const agent = findAgent(params.agent);
-				const cwd = resolveCwd(ctx.cwd, params.cwd);
-				const model = await resolveModel(ctx, agent, params.model, params.thinking);
-				// Calls in one message run in parallel. Nothing awaits between this check and
-				// tabDirs.add, where the new tab counts as starting, so they can't both pass it.
-				if (sessionTabs().filter(isLive).length >= MAX_TABS) throw new Error(`${MAX_TABS} tabs are already running in this session; stop one first.`);
-				const { id, dir } = newRunDir();
-				const meta: Meta = {
-					id,
-					name: firstLine(params.name || task, 40),
-					agent: agent.name,
-					cwd,
-					model: modelSpec(model),
-					thinking: model.thinking,
-					parent: ctx.sessionManager.getSessionId(),
-					createdAt: new Date().toISOString(),
-					...(params.report ? { report: true } : {}),
-				};
-				const sink = params.report ? reportSink() : undefined;
-				if (sink) meta.reportTo = sink;
-				writeMeta(dir, meta);
-				tabDirs.add(dir);
-				try {
-					return text(await openTab(ctx, dir, meta, { agent, model, task, rexSession, isolate: !!params.isolate }), { id });
-				} catch (error) {
-					// A run that never got a tab mustn't look like one that is starting.
-					updateMeta(dir, { stoppedAt: new Date().toISOString() });
-					throw error;
-				}
+				const spawned = await spawnTab(ctx, params);
+				return text(spawned.text, { id: spawned.id });
 			}
 
 			if (params.action === "send") {
@@ -642,7 +752,7 @@ export default function subagents(pi: ExtensionAPI) {
 			} else if (action === "Show its tab" && tab.meta.rex) {
 				const { session, window } = tab.meta.rex;
 				// Its pane may have moved to another window, such as the main agent's.
-				const blocks = await rexBlocks(session);
+				const blocks = await rexBlocks(session).catch(() => undefined);
 				const current = (blocks && tabBlock(tab.meta.rex, blocks)?.window) ?? window;
 				// Switching tabs in the app needs Rex's Remote Control; say where it is otherwise.
 				const shown = await pi.exec("rex", ["do", "session.select", `session_id=${session}`, `window_id=${current}`], { timeout: 5_000 });

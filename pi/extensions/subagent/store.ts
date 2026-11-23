@@ -1,8 +1,9 @@
 /**
  * Run directories and the files a parent and its tab use to talk; README.md's "Files" section
- * describes them. No pi imports, so `node --test` can run it.
+ * describes them. No pi imports at run time, so `node --test` can run it.
  */
 
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -220,6 +221,29 @@ export function shortPath(file: string): string {
 export const REPORT_SINK_EVENT = "subagent:report-sink";
 export interface ReportSinkRequest {
 	dir?: string;
+}
+
+/**
+ * Asked synchronously with `{}`, like REPORT_SINK_EVENT: the subagent extension sets `tabs` to what
+ * other extensions (../agent-state's /status) can do with this session's tabs. Unset in a child.
+ */
+export const TABS_EVENT = "subagent:tabs";
+export interface TabsRequest {
+	tabs?: Tabs;
+}
+export interface Tabs {
+	/**
+	 * Spawn a worker tab of this session, as subagent_tab spawn does, and remember it in the session the
+	 * way spawn's tool result does. Rejects with why it couldn't.
+	 */
+	spawn(ctx: ExtensionContext, options: { name: string; task: string; cwd: string; report?: boolean }): Promise<{ id: string; name: string }>;
+	/**
+	 * Move tab `id`'s pane into a split on the right of this pi's own Rex pane, and focus it. Tabs
+	 * showBeside moved there before go back to tabs of their own first. Rejects with why it couldn't.
+	 */
+	showBeside(id: string): Promise<{ name: string }>;
+	/** Put the tabs showBeside moved back in tabs of their own, where they keep running. */
+	putBack(): Promise<void>;
 }
 
 /** The first line of every report; the answer follows. */
