@@ -408,7 +408,31 @@ export default function subagents(pi: ExtensionAPI) {
 		return { session, anchor };
 	}
 
-	async function showBeside(id: string): Promise<{ name: string }> {
+	/**
+	 * Put `block` in a split on the right of `anchor`. Detached first: a pane that moves with focus takes
+	 * it along, and makes its new window the one shown, where a detached one takes nothing.
+	 */
+	async function place(session: string, block: string, anchor: string): Promise<void> {
+		const call = (method: string, args: object) => rex(["api", "call", "-s", session, method, JSON.stringify(args)]);
+		await call("session.detach_block", { block_id: block });
+		await call("session.move_block", { block_id: block, anchor_block_id: anchor, direction: "horizontal", side: "after" });
+	}
+
+	/** Give `block` a tab of its own. Rex makes a tab only with a new pane in it, so the tab starts with one that leaves once `block` is in. */
+	async function ownTab(session: string, block: string, name: string): Promise<void> {
+		const created = JSON.parse(
+			await rex(["window", "new", "-s", session, `sub:${slug(name)}`, "--focus=false", "--shell=none", "--json", "--", "sleep", "60"]),
+		) as { block_ids?: string[] };
+		const placeholder = created.block_ids?.[0];
+		if (!placeholder) throw new Error("rex window new returned no pane");
+		try {
+			await place(session, block, placeholder);
+		} finally {
+			await rex(["block", "close", "-s", session, placeholder]).catch(() => {});
+		}
+	}
+
+	async function showBeside(id: string, options: { focus?: boolean } = {}): Promise<{ name: string }> {
 		const { session, anchor } = ownPane();
 		const tab = tabReport(tabOf(id).dir)!;
 		const { dir, meta } = tab;
@@ -428,10 +452,16 @@ export default function subagents(pi: ExtensionAPI) {
 		// Already beside it, or put there by hand: leave the layout alone.
 		if (pane.window !== window) {
 			await putBackFrom(session, anchor, window, blocks);
-			await rex(["move", "-s", session, pane.block, "right", anchor]);
+			try {
+				await place(session, pane.block, anchor);
+			} catch (error) {
+				// Not left detached, where nothing shows it.
+				await ownTab(session, pane.block, meta.name).catch(() => {});
+				throw error;
+			}
 			moved.set(pane.block, meta.name);
 		}
-		await rex(["focus", "-s", session, pane.block]);
+		if (options.focus !== false) await rex(["focus", "-s", session, pane.block]);
 		return { name: meta.name };
 	}
 
@@ -447,21 +477,16 @@ export default function subagents(pi: ExtensionAPI) {
 	async function putBackFrom(session: string, anchor: string, window: string, blocks: RexBlock[]): Promise<void> {
 		const beside = [...moved].filter(([block]) => blocks.some((entry) => entry.block === block && entry.window === window));
 		moved.clear();
-		if (beside.length === 0) return;
-		// A pane takes focus along if it has it, and its new tab would become the one shown.
-		await rex(["focus", "-s", session, anchor]);
 		for (const [block, name] of beside) {
-			// Rex makes a tab only with a new pane in it, so the tab starts with one that leaves once the
-			// tab's own pane is in.
-			const created = JSON.parse(
-				await rex(["window", "new", "-s", session, `sub:${slug(name)}`, "--focus=false", "--shell=none", "--json", "--", "sleep", "60"]),
-			) as { block_ids?: string[] };
-			const placeholder = created.block_ids?.[0];
-			if (!placeholder) throw new Error("rex window new returned no pane");
 			try {
-				await rex(["move", "-s", session, block, "right", placeholder]);
-			} finally {
-				await rex(["block", "close", "-s", session, placeholder]).catch(() => {});
+				await ownTab(session, block, name);
+			} catch (error) {
+				// Back beside the anchor rather than detached, where nothing shows it, and still to be put back.
+				await place(session, block, anchor).then(
+					() => moved.set(block, name),
+					() => {},
+				);
+				throw error;
 			}
 		}
 	}

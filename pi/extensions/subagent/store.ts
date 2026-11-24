@@ -238,10 +238,11 @@ export interface Tabs {
 	 */
 	spawn(ctx: ExtensionContext, options: { name: string; task: string; cwd: string; report?: boolean }): Promise<{ id: string; name: string }>;
 	/**
-	 * Move tab `id`'s pane into a split on the right of this pi's own Rex pane, and focus it. Tabs
-	 * showBeside moved there before go back to tabs of their own first. Rejects with why it couldn't.
+	 * Move tab `id`'s pane into a split on the right of this pi's own Rex pane, and focus it unless
+	 * `focus` is false; moving it never takes focus. Tabs showBeside moved there before go back to tabs
+	 * of their own first. Rejects with why it couldn't.
 	 */
-	showBeside(id: string): Promise<{ name: string }>;
+	showBeside(id: string, options?: { focus?: boolean }): Promise<{ name: string }>;
 	/** Put the tabs showBeside moved back in tabs of their own, where they keep running. */
 	putBack(): Promise<void>;
 }

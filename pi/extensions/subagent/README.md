@@ -84,9 +84,11 @@ An extension in the same pi emits `subagent:tabs` (`TABS_EVENT` in `store.ts`) w
 - **`spawn(ctx, {name, task, cwd, report?})`** opens a tab as the tool's `spawn` does, and an entry in
   the session stands in for the tool result that finds it again after a restart. It counts toward the
   session's 12 tabs.
-- **`showBeside(id)`** moves the tab's pane into a split on the right of this pi's own pane, and
-  focuses it. Its pi keeps running, and its own tab closes now that it's empty. A tab already beside
-  it just gets focus; one that `showBeside` moved there before goes back first.
+- **`showBeside(id, {focus?})`** moves the tab's pane into a split on the right of this pi's own pane,
+  and focuses it unless `focus` is false. Its pi keeps running, and its own tab closes now that it's
+  empty. A tab already beside it just gets focus, if asked; one that `showBeside` moved there before
+  goes back first. Panes are detached before they move, because Rex moves focus along with a focused
+  pane, and a detached one is placed without it; so moving never takes focus from where you type.
 - **`putBack()`** moves the tabs `showBeside` moved back into tabs of their own, each a new
   `sub:<name>` at the end of the tab bar. Rex opens a tab only with a new pane in it, so a throwaway
   pane holds the tab until the moved one is in. Panes you put beside it yourself stay.
