@@ -16,10 +16,16 @@ export interface StatusSource {
 	load(): StatusList;
 	open(entry: StatusEntry): Detail;
 	/**
-	 * `o` on an opened work item, or on a note from a subagent tab: its agent, beside /status. Resolves
-	 * to what to tell Luan, and rejects with why it couldn't. Only in the main agent's session.
+	 * An entry opened, or the list is back (undefined): its running agent beside /status, focus staying
+	 * here. Resolves to anything worth saying, and rejects with what went wrong. Only in the main agent's
+	 * session, as is `agent`.
 	 */
-	agent?(entry: StatusEntry): Promise<string>;
+	follow?(entry: StatusEntry | undefined): Promise<string | undefined>;
+	/**
+	 * `o` on an opened work item, or on a note from a subagent tab: its agent beside /status, started if
+	 * none runs, and focused. Resolves to what to tell Luan, and rejects with why it couldn't.
+	 */
+	agent?(entry: StatusEntry): Promise<string | undefined>;
 }
 
 interface Opened {
@@ -42,8 +48,6 @@ export class StatusScreen implements Component {
 	private opened?: Opened;
 	/** Shown instead of the key hints until the next key: what `o` did, or why it didn't. */
 	private message?: { text: string; error?: boolean };
-	/** An `o` that hasn't finished: another waits for it. */
-	private opening = false;
 	private readonly timer: NodeJS.Timeout;
 
 	constructor(
@@ -88,7 +92,7 @@ export class StatusScreen implements Component {
 	handleInput(data: string): void {
 		const keys = this.keys;
 		const page = Math.max(1, this.viewHeight() - 1);
-		if (!this.opening) this.message = undefined;
+		this.message = undefined;
 		if (keys.matches(data, "tui.select.up") || matchesKey(data, "k")) this.move(-1);
 		else if (keys.matches(data, "tui.select.down") || matchesKey(data, "j")) this.move(1);
 		else if (matchesKey(data, "q")) return this.done();
@@ -101,6 +105,7 @@ export class StatusScreen implements Component {
 			else if (matchesKey(data, "o")) this.openAgent(this.opened.entry);
 			else if (keys.matches(data, "tui.select.cancel")) {
 				this.opened = undefined;
+				this.follow(undefined);
 				this.reload();
 			} else return;
 		} else if (keys.matches(data, "tui.select.confirm")) {
@@ -108,6 +113,7 @@ export class StatusScreen implements Component {
 			if (!entry) return;
 			const detail = this.source.open(entry);
 			this.opened = { entry, detail, markdown: new Markdown(detail.body, 0, 0, getMarkdownTheme()), top: 0 };
+			this.follow(entry);
 		} else if (keys.matches(data, "tui.select.cancel")) return this.done();
 		else return;
 		this.tui.requestRender();
@@ -119,20 +125,26 @@ export class StatusScreen implements Component {
 		this.tui.requestRender();
 	}
 
+	/** Say what a step for `entry`'s agent came to, while `entry` is still what's open (undefined: the list). */
+	private sayFor(entry: StatusEntry | undefined, step: Promise<string | undefined>): void {
+		step.then(
+			(text) => {
+				if (text && this.opened?.entry === entry) this.say(text);
+			},
+			(error: unknown) => {
+				if (this.opened?.entry === entry) this.say(error instanceof Error ? error.message : String(error), true);
+			},
+		);
+	}
+
+	private follow(entry: StatusEntry | undefined): void {
+		if (this.source.follow) this.sayFor(entry, this.source.follow(entry));
+	}
+
 	private openAgent(entry: StatusEntry): void {
-		if (this.opening) return;
 		if (!this.source.agent) return this.say("o opens an item's agent only in the main agent's session.", true);
-		this.opening = true;
 		this.say(entry.note ? "Opening its tab…" : "Opening its agent…");
-		this.source
-			.agent(entry)
-			.then(
-				(text) => this.say(text),
-				(error: unknown) => this.say(error instanceof Error ? error.message : String(error), true),
-			)
-			.finally(() => {
-				this.opening = false;
-			});
+		this.sayFor(entry, this.source.agent(entry));
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {

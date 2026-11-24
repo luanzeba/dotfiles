@@ -16,6 +16,7 @@ import {
 	isMainSession,
 	itemAgent,
 	keepSelection,
+	latestWins,
 	LOCK_FILE,
 	loadItems,
 	mainHolder,
@@ -150,7 +151,7 @@ test("status view: sections, the needs line, notes, recently done, and an empty 
 		["n", "w", "/state/.pending/notes/1.json", "r", "d"],
 		"work opens by slug and a note by its file, in the order shown",
 	);
-	assert.deepEqual(list.sections[0].entries[0], { key: "n", text: "Ground caps  (updated today)", needs: "Review the MR" });
+	assert.deepEqual(list.sections[0].entries[0], { key: "n", text: "Ground caps  (updated today)", needs: "Review the MR", item: items[0] });
 	assert.equal(list.sections[2].entries[0].note, note);
 });
 
@@ -350,4 +351,31 @@ test("a note from a subagent tab names the tab o opens", () => {
 	assert.equal(noteTabId({ at, from: 'subagent tab "fix"', message: 'Subagent tab "fix" (subagent_tab id a6f408) finished a turn with an error: boom.' }), "a6f408");
 	assert.equal(noteTabId({ at, from: "@@01a1b2eb", message: 'Forwarding:\nSubagent tab "fix" (subagent_tab id a6f408) finished a turn.' }), undefined, "only a report's first line");
 	assert.equal(noteTabId({ at, from: "/status", message: "Luan pressed o on work/x.md" }), undefined);
+});
+
+test("steps run one at a time, and one a later step replaced before it started is skipped", async () => {
+	const step = latestWins();
+	const ran: string[] = [];
+	const tick = () => new Promise((resolve) => setImmediate(resolve));
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => (release = resolve));
+	const first = step(async () => {
+		ran.push("show a");
+		await held;
+		return "a";
+	});
+	await tick();
+	assert.deepEqual(ran, ["show a"]);
+	const second = step(async () => (ran.push("back to the list"), "list"));
+	const third = step(async () => (ran.push("show b"), "b"));
+	await tick();
+	assert.deepEqual(ran, ["show a"], "the next wait for the one running");
+	release();
+	assert.deepEqual(await Promise.all([first, second, third]), ["a", undefined, "b"]);
+	assert.deepEqual(ran, ["show a", "show b"], "the one replaced while it waited never ran");
+	const failed = step(async () => {
+		throw new Error("rex failed");
+	});
+	await assert.rejects(failed, /rex failed/);
+	assert.equal(await step(async () => "after"), "after", "a failure doesn't stop the next");
 });

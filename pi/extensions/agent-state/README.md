@@ -62,21 +62,21 @@ agent's session) unread notes.
   agent still reads it.
 - Esc goes back to the list, on the same item; Esc or q there closes `/status`, and q closes it from a
   work file or note too.
-- **`o` on a work item opens its agent** in a Rex split on the right of the main agent, focused, so you
-  can message it while you read; `/status` stays open on the left. Only in the main agent's session,
-  in Rex. Rex's Focus Pane Left (⌥⌘← by default) comes back; Esc would interrupt the agent, so it's
-  not the way back.
+- **Its agent comes with it.** In the main agent's session, in Rex, opening a work item also shows its
+  agent in a split on the right of the main agent, so you can message it while you read. Focus stays
+  with the report. Esc back to the list puts the agent back in a tab of its own, where it keeps
+  running, and so does closing `/status`. Its answers reach the main agent as notes either way.
   - The agent is the item's subagent tab that was active last, of those its `sessions` lists as
     `subagent tab <id>` and that still run in this Rex session. Its pane moves out of its own tab into
-    the split (`../subagent`, "For other extensions"); `o` again just focuses it, and `o` on another
-    item puts it back first.
-  - With none running, `o` starts a worker tab for the item, with `report: true`, in the file's `cwd`
-    or your home. Its brief: it's the agent for that item, read the work file first, you'll message
-    it in its tab, stay within the item, and leave `work/` to the main agent, which gets every answer.
-    A note from `/status` gives the main agent its id, to add to the file's `sessions`.
-  - Closing `/status` puts the agent back in a tab of its own, where it keeps running. Its answers
-    reach the main agent as notes either way.
-  - On a note from a subagent tab, `o` opens that tab the same way, if it still runs.
+    the split (`../subagent`, "For other extensions").
+  - A note from a subagent tab brings that tab, if it still runs.
+  - **`o`** focuses the agent. Rex's Focus Pane Left (⌥⌘← by default) comes back; Esc would interrupt
+    the agent, so it's not the way back.
+  - With none running, the footer says so, and `o` starts a worker tab for the item, with
+    `report: true`, in the file's `cwd` or your home. Its brief: it's the agent for that item, read
+    the work file first, you'll message it in its tab, stay within the item, and leave `work/` to the
+    main agent, which gets every answer. A note from `/status` gives the main agent its id, to add to
+    the file's `sessions`.
 - The list reads the work files again every 3 seconds and when you come back to it, so in the main
   agent's clone it shows what the main agent writes while it's open. Elsewhere it shows what the pull
   brought; open `/status` again to pull again.

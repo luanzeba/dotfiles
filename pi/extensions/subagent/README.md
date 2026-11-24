@@ -79,7 +79,8 @@ of it.
 
 An extension in the same pi emits `subagent:tabs` (`TABS_EVENT` in `store.ts`) with `{}` and gets back
 `tabs`, to spawn a worker tab of this session and to show a tab beside its own pane.
-`../agent-state`'s `/status` uses it for `o`, which opens a work item's agent next to the main agent.
+`../agent-state`'s `/status` uses it to show a work item's agent next to the main agent while the item
+is open, and for `o`, which focuses that agent or starts one.
 
 - **`spawn(ctx, {name, task, cwd, report?})`** opens a tab as the tool's `spawn` does, and an entry in
   the session stands in for the tool result that finds it again after a restart. It counts toward the

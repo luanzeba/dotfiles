@@ -12,8 +12,8 @@
  *
  * `/status` works in every session: it shows the state repo's work full screen, to move through and open,
  * pulling it first unless the main agent runs in this very clone, so another machine sees what the main
- * agent wrote. In the main agent's session, `o` on a work item opens the item's agent in a Rex split on
- * the right, starting one if none runs (../subagent's tabs).
+ * agent wrote. In the main agent's session, opening a work item shows the item's agent in a Rex split on
+ * the right, and `o` focuses it, starting one if none runs (../subagent's tabs).
  */
 
 import * as fs from "node:fs";
@@ -30,9 +30,11 @@ import {
 	commitMessage,
 	entryDetail,
 	holdNotes,
+	isClosed,
 	isMainSession,
 	type ItemAgent,
 	itemAgent,
+	latestWins,
 	LOCK_FILE,
 	loadItems,
 	mainHolder,
@@ -167,6 +169,38 @@ export default function agentState(pi: ExtensionAPI) {
 		return request.tabs;
 	}
 
+	/** A work item's tabs: those its `sessions` list, and those /status started for it. */
+	const itemTabs = (item: ItemAgent) => [...item.tabs, ...(started.get(item.slug) ?? [])];
+
+	/**
+	 * Opening an entry in /status, or going back to the list (undefined): the entry's running agent, a
+	 * work item's latest or a report's own tab, goes beside this pi's pane, and any other goes back.
+	 * Focus stays with /status. Outside Rex it does nothing. Resolves to anything worth saying.
+	 */
+	async function followAgent(entry: StatusEntry | undefined): Promise<string | undefined> {
+		const session = process.env.REX_SESSION;
+		const tabs = subagentTabs();
+		if (!session || !process.env.REX_BLOCK || !tabs) return undefined;
+		let ids: string[] = [];
+		if (entry?.note) {
+			const own = noteTabId(entry.note);
+			if (own) ids = [own];
+		} else if (entry) {
+			try {
+				ids = itemTabs(itemAgent(dir, entry.key));
+			} catch {
+				// Its detail says it can't be read.
+			}
+		}
+		const running = latestRunningTab(ids, session);
+		if (running) {
+			await tabs.showBeside(running.meta.id, { focus: false });
+			return undefined;
+		}
+		await tabs.putBack();
+		return entry?.item && !isClosed(entry.item) ? "No agent runs for this item; o starts one." : undefined;
+	}
+
 	/**
 	 * `o` on a work item in /status: the item's latest running subagent tab, or a new one, moved into a
 	 * split on the right of this pi's pane and focused. A new one is told the item, and a note tells the
@@ -190,7 +224,7 @@ export default function agentState(pi: ExtensionAPI) {
 		} catch (error) {
 			throw new Error(`Can't read work/${entry.key}.md: ${errorText(error)}`);
 		}
-		const running = latestRunningTab([...item.tabs, ...(started.get(item.slug) ?? [])], session);
+		const running = latestRunningTab(itemTabs(item), session);
 		if (running) {
 			return shown(await tabs.showBeside(running.meta.id), running.meta.id);
 		}
@@ -317,30 +351,18 @@ export default function agentState(pi: ExtensionAPI) {
 				else console.log(lines.join("\n"));
 				return;
 			}
-			/** The latest `o`, which closing /status waits for before it puts the agent back. */
-			let opening: Promise<unknown> | undefined;
+			// Which agent is beside /status changes one step at a time, and only the latest wish counts:
+			// moving through items quickly mustn't leave the wrong agent there.
+			const step = latestWins();
 			const source: StatusSource = {
 				title,
 				load: () => statusList(loadItems(dir), { notes: notes() }),
 				open: (entry) => entryDetail(dir, entry),
-				...(main
-					? {
-							agent: (entry: StatusEntry) => {
-								const opened = openAgent(context, entry);
-								opening = opened;
-								return opened;
-							},
-						}
-					: {}),
+				...(main ? { follow: (entry) => step(() => followAgent(entry)), agent: (entry) => step(() => openAgent(context, entry)) } : {}),
 			};
 			await context.ui.custom<void>((tui, theme, keys, done) => new StatusScreen(tui, theme, keys, source, done), { overlay: true, overlayOptions: FULL_SCREEN });
 			// The split is for reading alongside /status: the agent goes back to its own tab, where it keeps running.
-			if (opening) {
-				await opening.catch(() => {});
-				await subagentTabs()
-					?.putBack()
-					.catch((error) => context.ui.notify(`Couldn't put the agent back in its own tab: ${errorText(error)}`, "warning"));
-			}
+			await step(async () => subagentTabs()?.putBack()).catch((error) => context.ui.notify(`Couldn't put the agent back in its own tab: ${errorText(error)}`, "warning"));
 		},
 	});
 }

@@ -135,8 +135,11 @@ export interface Groups {
 /** Newest first; an item without a date sorts last. */
 const byUpdated = (a: Item, b: Item) => (b.updated ?? "").localeCompare(a.updated ?? "") || a.title.localeCompare(b.title);
 
+/** Cleaned or dropped: done with. */
+export const isClosed = (item: Item) => item.status === "cleaned" || item.status === "dropped";
+
 export function group(items: Item[]): Groups {
-	const closed = items.filter((item) => item.status === "cleaned" || item.status === "dropped");
+	const closed = items.filter(isClosed);
 	const landed = items.filter((item) => item.status === "landed");
 	const rest = items.filter((item) => !closed.includes(item) && !landed.includes(item));
 	return {
@@ -324,6 +327,8 @@ export interface StatusEntry {
 	text: string;
 	/** What Luan has to do, shown in full under the text. */
 	needs?: string;
+	/** The work item, for a row that is one. */
+	item?: Item;
 	/** Opened from here rather than its file, which the main agent removes when it reads the note. */
 	note?: Note;
 }
@@ -347,7 +352,7 @@ export function statusList(items: Item[], options: { notes?: { file: string; not
 	const entry = (item: Item): StatusEntry => {
 		const when = age(item.updated, now);
 		const tail = [when ? `updated ${when}` : undefined, item.status !== "active" && item.status !== "landed" ? item.status : undefined].filter(Boolean).join(" · ");
-		return { key: item.slug, text: `${item.title}${tail ? `  (${tail})` : ""}`, ...(item.needs ? { needs: item.needs } : {}) };
+		return { key: item.slug, text: `${item.title}${tail ? `  (${tail})` : ""}`, ...(item.needs ? { needs: item.needs } : {}), item };
 	};
 	const notes = (options.notes ?? []).map(({ file, note }) => ({ key: file, text: `${note.from}: ${noteGist(note)}`, note }));
 	const sections = [
@@ -381,6 +386,22 @@ export function statusView(items: Item[], options: { notes?: { file: string; not
 export function keepSelection(keys: string[], key: string | undefined, index: number): number {
 	const found = key === undefined ? -1 : keys.indexOf(key);
 	return found >= 0 ? found : Math.max(0, Math.min(index, keys.length - 1));
+}
+
+/**
+ * Runs steps one at a time, in order, skipping any that a later one replaced before it started: for
+ * changes where only the latest wish counts, such as which agent /status shows. A skipped step
+ * resolves to undefined.
+ */
+export function latestWins(): <T>(step: () => Promise<T>) => Promise<T | undefined> {
+	let latest = 0;
+	let tail: Promise<unknown> = Promise.resolve();
+	return (step) => {
+		const mine = ++latest;
+		const run = tail.then(() => (mine === latest ? step() : undefined));
+		tail = run.catch(() => {});
+		return run;
+	};
 }
 
 /** What /status shows for one entry: a title, a compact header, and markdown. */
