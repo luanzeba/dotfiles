@@ -9,6 +9,7 @@ import {
 	age,
 	claimMain,
 	commitMessage,
+	doneNote,
 	entryDetail,
 	frontMatter,
 	group,
@@ -37,6 +38,7 @@ import {
 	stateDir,
 	statusList,
 	statusView,
+	toggleDone,
 	workDetail,
 } from "./state.ts";
 
@@ -378,4 +380,41 @@ test("steps run one at a time, and one a later step replaced before it started i
 	});
 	await assert.rejects(failed, /rex failed/);
 	assert.equal(await step(async () => "after"), "after", "a failure doesn't stop the next");
+});
+
+test("ctrl+x: a work item marked done says so in the list while the note asking the main agent to wrap it up waits", () => {
+	const now = new Date("2026-11-13T15:00:00");
+	const fix = { slug: "fix", title: "Fix login", status: "landed", updated: "2026-11-13" };
+	const gone = { slug: "gone", title: "Old check", status: "cleaned", updated: "2026-11-13" };
+	const note = doneNote(fix, now);
+	assert.deepEqual([note.from, note.done], ["/status", "fix"]);
+	assert.ok(note.message.includes('work/fix.md ("Fix login") done') && note.message.includes("status: cleaned"));
+	assert.ok(!notesText([note]).includes('"done"'), "the marker is for /status, not the main agent's prompt");
+
+	const notes = [{ file: "/n/1.json", note }, { file: "/n/2.json", note: doneNote(gone, now) }];
+	const list = statusList([fix, gone], { now, notes });
+	const [landed, , closed] = list.sections.map((section) => section.entries[0]!);
+	assert.equal(landed!.text, "Fix login  (updated today · marked done)");
+	assert.equal(closed!.text, "Old check  (updated today · cleaned)", "a closed item is done already");
+	assert.doesNotMatch(statusList([fix], { now }).sections[0]!.entries[0]!.text, /marked done/, "once the note is read, the tag goes");
+});
+
+test("ctrl+x marks done, takes it back while the note waits, and says too late once the main agent has it", () => {
+	const dir = repo({ "work/fix.md": "---\ntitle: Fix login\nstatus: landed\n---\n", "work/old.md": "---\ntitle: Old\nstatus: cleaned\n---\n" });
+	const done = () => readNotes(dir).filter(({ note }) => note.done === "fix");
+	assert.match(toggleDone(dir, "fix"), /^Marked “Fix login” done/);
+	assert.equal(done().length, 1);
+	assert.equal(toggleDone(dir, "fix"), "“Fix login” isn't marked done any more.");
+	assert.equal(done().length, 0);
+	toggleDone(dir, "fix");
+	const [taken] = done();
+	removeNotes([taken!.file]);
+	assert.throws(() => toggleDone(dir, "fix", [taken!.note]), /Too late: the main agent has it already. Tell it if it shouldn't wrap “Fix login” up/, "not a second note");
+	assert.equal(done().length, 0);
+	assert.throws(() => toggleDone(dir, "old"), /It's cleaned already/, "read from disk, not from an open report");
+	addNote(dir, doneNote({ slug: "old", title: "Old", status: "active" }));
+	assert.throws(() => toggleDone(dir, "old"), /It's cleaned already/, "cleaned while its note waited: nothing to take back");
+	removeNotes(readNotes(dir).map(({ file }) => file));
+	assert.throws(() => toggleDone(dir, "missing"), /work\/missing\.md is gone/);
+	assert.deepEqual(readNotes(dir), []);
 });

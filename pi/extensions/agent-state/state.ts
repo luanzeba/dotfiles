@@ -182,6 +182,8 @@ export interface Note {
 	message: string;
 	/** A session id the main agent can answer with session_send. */
 	replyTo?: string;
+	/** The work item (slug) Luan marked done in /status, which this note asks the main agent to wrap up. */
+	done?: string;
 }
 
 const notesDir = (dir: string) => path.join(dir, ".pending", "notes");
@@ -349,9 +351,13 @@ export function statusList(items: Item[], options: { notes?: { file: string; not
 	const groups = group(items);
 	const done = groups.closed.filter((item) => (daysAgo(item.updated, now) ?? Infinity) <= RECENT_DAYS);
 	const older = groups.closed.length - done.length;
+	const markedDone = new Set((options.notes ?? []).flatMap(({ note }) => (note.done ? [note.done] : [])));
 	const entry = (item: Item): StatusEntry => {
 		const when = age(item.updated, now);
-		const tail = [when ? `updated ${when}` : undefined, item.status !== "active" && item.status !== "landed" ? item.status : undefined].filter(Boolean).join(" · ");
+		const marked = !isClosed(item) && markedDone.has(item.slug);
+		const tail = [when ? `updated ${when}` : undefined, item.status !== "active" && item.status !== "landed" ? item.status : undefined, marked ? "marked done" : undefined]
+			.filter(Boolean)
+			.join(" · ");
 		return { key: item.slug, text: `${item.title}${tail ? `  (${tail})` : ""}`, ...(item.needs ? { needs: item.needs } : {}), item };
 	};
 	const notes = (options.notes ?? []).map(({ file, note }) => ({ key: file, text: `${note.from}: ${noteGist(note)}`, note }));
@@ -386,6 +392,36 @@ export function statusView(items: Item[], options: { notes?: { file: string; not
 export function keepSelection(keys: string[], key: string | undefined, index: number): number {
 	const found = key === undefined ? -1 : keys.indexOf(key);
 	return found >= 0 ? found : Math.max(0, Math.min(index, keys.length - 1));
+}
+
+/** The note ctrl+x in /status leaves: Luan calls a work item done, and the main agent wraps it up. */
+export function doneNote(item: Item, now = new Date()): Note {
+	return {
+		at: now.toISOString(),
+		from: "/status",
+		done: item.slug,
+		message: `Luan marked work/${item.slug}.md ("${item.title}") done in /status. Wrap it up as you do finished work: stop its subagent tabs, remove its artifacts, keep its sessions and links, set status: cleaned, and log it. If removing something would lose work that isn't merged or pushed, keep it and ask him in needs instead.`,
+	};
+}
+
+/**
+ * ctrl+x in /status on work item `slug`: take back the note that marks it done while it waits, or else
+ * leave one. `taken` is what the main agent took from the notes and still works on, or holds for Luan's
+ * next message: a done note there is too late to take back. The item's status is read from its file,
+ * as an open report may show an old one. Returns what to tell Luan, and throws why it can't.
+ */
+export function toggleDone(dir: string, slug: string, taken: Note[] = []): string {
+	const item = loadItems(dir).find((each) => each.slug === slug);
+	if (!item) throw new Error(`work/${slug}.md is gone.`);
+	if (isClosed(item)) throw new Error(`It's ${item.status} already.`);
+	const waiting = readNotes(dir).filter(({ note }) => note.done === slug);
+	if (waiting.length > 0) {
+		removeNotes(waiting.map(({ file }) => file));
+		return `“${item.title}” isn't marked done any more.`;
+	}
+	if (taken.some((note) => note.done === slug)) throw new Error(`Too late: the main agent has it already. Tell it if it shouldn't wrap “${item.title}” up.`);
+	addNote(dir, doneNote(item));
+	return `Marked “${item.title}” done; the main agent will wrap it up. ctrl+x again takes that back until it does.`;
 }
 
 /**

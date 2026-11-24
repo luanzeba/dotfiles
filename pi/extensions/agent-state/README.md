@@ -77,6 +77,12 @@ agent's session) unread notes.
     the work file first, you'll message it in its tab, stay within the item, and leave `work/` to the
     main agent, which gets every answer. A note from `/status` gives the main agent its id, to add to
     the file's `sessions`.
+- **ctrl+x calls a work item done**, from the list or the open item, in the main agent's session. It's
+  a chord rather than a letter, so words meant for the agent beside the report that land in `/status`
+  can't trigger it. It leaves the main agent a note to wrap the item up as finished
+  work: stop its tabs, remove its artifacts (asking you in `needs` first if that would lose anything
+  not merged or pushed), and set `status: cleaned`. While the note waits, the list shows the item as
+  marked done, and ctrl+x again takes it back; once the main agent has it, ctrl+x says it's too late.
 - The list reads the work files again every 3 seconds and when you come back to it, so in the main
   agent's clone it shows what the main agent writes while it's open. Elsewhere it shows what the pull
   brought; open `/status` again to pull again.

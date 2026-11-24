@@ -5,7 +5,7 @@
 
 import { getMarkdownTheme, type KeybindingsManager, type Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Markdown, matchesKey, type TUI, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { type Detail, keepSelection, noteTabId, type StatusEntry, type StatusList } from "./state.ts";
+import { type Detail, type Item, keepSelection, noteTabId, type StatusEntry, type StatusList } from "./state.ts";
 
 /** The main agent may update work files while /status is open, so the list is read again this often. */
 const REFRESH_MS = 3_000;
@@ -26,6 +26,11 @@ export interface StatusSource {
 	 * none runs, and focused. Resolves to what to tell Luan, and rejects with why it couldn't.
 	 */
 	agent?(entry: StatusEntry): Promise<string | undefined>;
+	/**
+	 * ctrl+x on a work item: tell the main agent it's done, or take that back while it hasn't read it.
+	 * Returns what to tell Luan. Only in the main agent's session.
+	 */
+	done?(item: Item): string;
 }
 
 interface Opened {
@@ -46,7 +51,7 @@ export class StatusScreen implements Component {
 	/** The first list line shown. */
 	private top = 0;
 	private opened?: Opened;
-	/** Shown instead of the key hints until the next key: what `o` did, or why it didn't. */
+	/** Shown instead of the key hints until the next key: what `o` or ctrl+x did, or why it didn't. */
 	private message?: { text: string; error?: boolean };
 	private readonly timer: NodeJS.Timeout;
 
@@ -92,10 +97,14 @@ export class StatusScreen implements Component {
 	handleInput(data: string): void {
 		const keys = this.keys;
 		const page = Math.max(1, this.viewHeight() - 1);
+		// Any key clears a message, so redraw even for one that does nothing else.
+		const cleared = this.message !== undefined;
 		this.message = undefined;
 		if (keys.matches(data, "tui.select.up") || matchesKey(data, "k")) this.move(-1);
 		else if (keys.matches(data, "tui.select.down") || matchesKey(data, "j")) this.move(1);
 		else if (matchesKey(data, "q")) return this.done();
+		// A chord: unlike a letter, typing words meant for the agent beside can't produce it.
+		else if (matchesKey(data, "ctrl+x")) this.markDone();
 		else if (this.opened) {
 			if (keys.matches(data, "tui.select.pageUp") || matchesKey(data, "b")) this.move(-page);
 			else if (keys.matches(data, "tui.select.pageDown") || matchesKey(data, "space")) this.move(page);
@@ -107,7 +116,7 @@ export class StatusScreen implements Component {
 				this.opened = undefined;
 				this.follow(undefined);
 				this.reload();
-			} else return;
+			} else if (!cleared) return;
 		} else if (keys.matches(data, "tui.select.confirm")) {
 			const entry = this.entries[this.selected];
 			if (!entry) return;
@@ -115,7 +124,7 @@ export class StatusScreen implements Component {
 			this.opened = { entry, detail, markdown: new Markdown(detail.body, 0, 0, getMarkdownTheme()), top: 0 };
 			this.follow(entry);
 		} else if (keys.matches(data, "tui.select.cancel")) return this.done();
-		else return;
+		else if (!cleared) return;
 		this.tui.requestRender();
 	}
 
@@ -139,6 +148,20 @@ export class StatusScreen implements Component {
 
 	private follow(entry: StatusEntry | undefined): void {
 		if (this.source.follow) this.sayFor(entry, this.source.follow(entry));
+	}
+
+	/** ctrl+x: the open or selected work item is done, or, pressed again before the main agent reads that, isn't. */
+	private markDone(): void {
+		const entry = this.opened?.entry ?? this.entries[this.selected];
+		if (!entry) return;
+		if (!this.source.done) return this.say("ctrl+x marks work done only in the main agent's session.", true);
+		if (!entry.item) return this.say("ctrl+x marks a work item done, and this is a note.", true);
+		try {
+			this.say(this.source.done(entry.item));
+		} catch (error) {
+			this.say(error instanceof Error ? error.message : String(error), true);
+		}
+		this.reload();
 	}
 
 	private openAgent(entry: StatusEntry): void {
@@ -173,12 +196,13 @@ export class StatusScreen implements Component {
 			// Leaving first: on a narrow screen the scroll keys give way.
 			const { note } = opened.entry;
 			const agent = !this.source.agent ? "" : !note ? " · o its agent" : noteTabId(note) ? " · o its tab" : "";
-			hints = `esc back · q close${agent} · ↑↓ j/k scroll · pgup/pgdn space/b page · g/G top/end`;
+			const done = this.source.done && !note ? " · ctrl+x done" : "";
+			hints = `esc back · q close${agent}${done} · ↑↓ j/k scroll · pgup/pgdn space/b page · g/G top/end`;
 			if (lines.length > height) where = `${opened.top + 1}–${opened.top + body.length} of ${lines.length}`;
 		} else {
 			body = this.listLines(width, height);
 			title = th.fg("accent", this.source.title);
-			hints = "↑↓ j/k move · enter open · esc/q close";
+			hints = `↑↓ j/k move · enter open${this.source.done ? " · ctrl+x done" : ""} · esc/q close`;
 		}
 		const fill = Array.from({ length: Math.max(0, height - body.length) }, () => "");
 		// The position stays visible on a narrow screen; the hints, or what `o` did, give way.

@@ -53,6 +53,7 @@ import {
 	stateDir,
 	statusList,
 	statusView,
+	toggleDone,
 } from "./state.ts";
 import { FULL_SCREEN, StatusScreen, type StatusSource } from "./ui.ts";
 
@@ -161,6 +162,9 @@ export default function agentState(pi: ExtensionAPI) {
 	 * once it has read the note about it, and `o` again before that mustn't start another.
 	 */
 	const started = new Map<string, string[]>();
+
+	/** What the running turn took from the notes, until it settles: ctrl+x can't take a done note back from it, or from noteTurn. */
+	let turnNotes: Note[] = [];
 
 	/** What ../subagent lets other extensions do with tabs, if it's loaded. */
 	function subagentTabs(): Tabs | undefined {
@@ -275,8 +279,10 @@ export default function agentState(pi: ExtensionAPI) {
 		const notes = readNotes(dir);
 		// Exactly the files read here: a note that lands meanwhile waits for the next turn.
 		removeNotes(notes.map(({ file }) => file));
+		turnNotes.push(...notes.map(({ note }) => note));
 		// Luan's prompt goes on in this session, which has what a stopped notes turn read.
 		if (event.messageType === "user") {
+			turnNotes.push(...(noteTurn ?? []));
 			noteTurn = undefined;
 			holdNotes(dir, false);
 		} else if (event.message.customType === NOTE_TURN_TYPE) noteTurn = notes.map(({ note }) => note);
@@ -290,6 +296,7 @@ export default function agentState(pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_settled", () => {
+		turnNotes = [];
 		if (!main) return;
 		// A notes turn that failed or that Luan stopped: the next would do the same, without him.
 		if (noteTurn) holdNotes(dir, true);
@@ -358,7 +365,17 @@ export default function agentState(pi: ExtensionAPI) {
 				title,
 				load: () => statusList(loadItems(dir), { notes: notes() }),
 				open: (entry) => entryDetail(dir, entry),
-				...(main ? { follow: (entry) => step(() => followAgent(entry)), agent: (entry) => step(() => openAgent(context, entry)) } : {}),
+				...(main
+					? {
+							follow: (entry) => step(() => followAgent(entry)),
+							agent: (entry) => step(() => openAgent(context, entry)),
+							done: (item) => {
+								const text = toggleDone(dir, item.slug, [...turnNotes, ...(noteTurn ?? [])]);
+								footer();
+								return text;
+							},
+						}
+					: {}),
 			};
 			await context.ui.custom<void>((tui, theme, keys, done) => new StatusScreen(tui, theme, keys, source, done), { overlay: true, overlayOptions: FULL_SCREEN });
 			// The split is for reading alongside /status: the agent goes back to its own tab, where it keeps running.
