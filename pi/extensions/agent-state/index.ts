@@ -174,7 +174,8 @@ export default function agentState(pi: ExtensionAPI) {
 	 * tell Luan.
 	 */
 	async function openAgent(context: ExtensionCommandContext, entry: StatusEntry): Promise<string> {
-		const session = process.env.REX_SESSION;
+		// Rex preview.25+ sets only REX_BLOCK in panes; a block id works anywhere a session does.
+		const session = process.env.REX_SESSION || process.env.REX_BLOCK;
 		if (!session || !process.env.REX_BLOCK) throw new Error("o needs Rex, and this pi isn't in a Rex pane.");
 		const tabs = subagentTabs();
 		if (!tabs) throw new Error("o needs the subagent extension, which isn't loaded.");

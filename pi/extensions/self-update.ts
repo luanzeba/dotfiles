@@ -151,9 +151,11 @@ export default function (pi: ExtensionAPI) {
     const command = [shell, "-ic", 'exec "$@"', "pi-check", ...piCommand];
     const label = `pi ${to} check`;
 
-    if (process.env.REX_SESSION) {
+    // Rex preview.25+ sets only REX_BLOCK in panes; a block id works anywhere a session does.
+    const rexSession = process.env.REX_SESSION || process.env.REX_BLOCK;
+    if (rexSession) {
       const result = await pi.exec("rex", [
-        "window", "new", "-s", process.env.REX_SESSION, label, "-c", DOTFILES_DIR, "--keep-open", "--focus=false", "--", ...command,
+        "window", "new", "-s", rexSession, label, "-c", DOTFILES_DIR, "--keep-open", "--focus=false", "--", ...command,
       ]);
       if (result.code === 0) return `Checking extensions against pi ${to} in the Rex tab "${label}".`;
     } else if (process.platform === "linux") {

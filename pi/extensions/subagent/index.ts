@@ -361,7 +361,8 @@ export default function subagents(pi: ExtensionAPI) {
 
 	/** Open a tab as subagent_tab spawn does. Returns its id and name, and what to tell the model. */
 	async function spawnTab(ctx: ExtensionContext, params: SpawnParams): Promise<{ id: string; name: string; text: string }> {
-		const rexSession = process.env.REX_SESSION;
+		// Rex preview.25+ sets only REX_BLOCK in panes; a block id works anywhere a session does.
+		const rexSession = process.env.REX_SESSION || process.env.REX_BLOCK;
 		if (!rexSession) throw new Error("subagent_tab needs Rex, and this pi isn't running in a Rex terminal. Use the subagent tool for a headless child.");
 		const task = params.task?.trim();
 		if (!task) throw new Error("spawn needs a task.");
@@ -401,7 +402,7 @@ export default function subagents(pi: ExtensionAPI) {
 
 	/** This pi's Rex session and pane, which tabs are shown beside. */
 	function ownPane(): { session: string; anchor: string } {
-		const session = process.env.REX_SESSION;
+		const session = process.env.REX_SESSION || process.env.REX_BLOCK;
 		const anchor = process.env.REX_BLOCK;
 		if (!session || !anchor) throw new Error("This pi isn't in a Rex pane, so it has nothing to show a tab beside.");
 		return { session, anchor };

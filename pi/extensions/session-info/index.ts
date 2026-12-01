@@ -401,7 +401,8 @@ export default function sessionInfo(pi: ExtensionAPI) {
 				? await reviewCommand(root)
 				: { args: HUNK_COMMANDS.has(words[0]) ? words : ["diff", ...words], what: "what you asked for" };
 		const command = `hunk ${review.args.join(" ")}`;
-		const rexSession = process.env.REX_SESSION;
+		// Rex preview.25+ sets only REX_BLOCK in panes; a block id works anywhere a session does.
+		const rexSession = process.env.REX_SESSION || process.env.REX_BLOCK;
 		if (!rexSession) {
 			ctx.ui.notify(`Not in Rex. Run: cd ${root} && ${command}`, "info");
 			return;
