@@ -37,7 +37,7 @@ If a job isn't enabled on this machine, `dot jobs run` runs it directly in the t
 | `requires` | A command that must pass first, such as a check that the VPN is up. It's retried every 30s for up to 10 minutes. If it never passes, the run fails without starting. |
 | `description` | Free-text summary. |
 
-A job runs on a machine only after `dot jobs enable <job>` there. `qmd/install` and `gh/install` enable their own jobs. Enable `wb-keepalive` yourself, on the machine whose wb has to stay signed in without you (the devbox).
+A job runs on a machine only after `dot jobs enable <job>` there. `qmd/install`, `gh/install` and `devbox/install` enable their own jobs. `devbox/install` enables `wb-keepalive`, and only the devbox should run it: two machines that keep one Ground sign-in alive each on their own sign each other out. The Mac takes the sessions from the devbox with `wb pull devbox` instead.
 
 ### Agent jobs
 

@@ -7,7 +7,8 @@
 // same profile, with your extensions (1Password) on; agents can't reach that
 // window. `wb sync <host>` copies BETA app sessions to another machine's wb;
 // `wb signin` does it on its own for the hosts listed in SYNC_HOSTS. `wb keepalive`
-// uses the apps whose sign-ins end after a day or less unused, so they stay signed in.
+// uses the apps whose sign-ins end after a day or less unused, so they stay signed in,
+// on one machine only (the devbox); `wb pull <host>` takes them from there.
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -919,34 +920,60 @@ function readdirSafe(dir) {
 // Sign-ins that end after a short time unused. Using the app moves each one's
 // cookie expiry ahead, so `wb keepalive` uses them on a schedule (jobs/jobs.json).
 // GitLab's remember-me cookie lasts two weeks, and Linear's a year.
+//
+// Only one machine keeps them alive: the devbox, which doesn't sleep. The Mac
+// takes them from it with `wb pull` instead of refreshing its own copy. Two
+// machines that each refresh a copy of one Ground sign-in end up with different
+// refresh tokens a day after signing in, and the one that refreshed second is
+// signed out.
 const KEEPALIVE = [
-  // Ground's code refreshes its Kinde token as the page loads, which moves the
-  // refresh_token cookie a day ahead. The cookie keeps its value, so a copy on
-  // another machine keeps working.
-  { name: "Ground", url: "https://ground.beta.team/", domain: "auth.beta.team", cookie: "refresh_token", refresh: "https://auth.beta.team/oauth2/token" },
+  // Ground's code refreshes its Kinde token as the page loads. For a day after
+  // signing in, Kinde hands back the sign-in's own tokens and only moves the
+  // refresh_token cookie a day ahead. The first refresh after that issues new
+  // tokens, and Kinde's docs say the old refresh token then stops working.
+  // Ground's cookies are on auth.beta.team, plus _kbrte, which tells Kinde's
+  // code there's a refresh token to use.
+  {
+    name: "Ground",
+    url: "https://ground.beta.team/",
+    cookie: "refresh_token",
+    refresh: "https://auth.beta.team/oauth2/token",
+    owns: (c) => /(^|\.)auth\.beta\.team$/.test(c.domain) || (c.domain === ".beta.team" && c.name === "_kbrte"),
+  },
   // AMPECO's admin (Laravel) moves its session cookie two hours ahead on every
-  // request, so the page alone, without its scripts, is enough.
-  { name: "AMPECO", url: "https://cp.watts.beta.team/admin", domain: "cp.watts.beta.team", cookie: "laravel_session", scripts: false },
+  // request, so the page alone, without its scripts, is enough. Signed in with
+  // "Remember me", its remember_admin_… cookie also signs a new session in once
+  // that one has ended, and stays the same when it does.
+  {
+    name: "AMPECO",
+    url: "https://cp.watts.beta.team/admin",
+    cookie: "laravel_session",
+    remember: /^remember_admin_/,
+    scripts: false,
+    owns: (c) => c.domain === "cp.watts.beta.team",
+  },
 ];
 // Where an app sends you once you're signed out of it.
 const SIGNED_OUT = /^https:\/\/(auth\.beta\.team|login\.microsoftonline\.com)\/|\/(login|sign[_-]?in)\b/i;
 const KEEPALIVE_STATUS = path.join(STATE, "keepalive.json");
 
 const sessionExpiry = async (cdp, app) =>
-  (await cdp.send("Storage.getCookies")).cookies.find((c) => c.domain === app.domain && c.name === app.cookie)?.expires ?? null;
+  (await cdp.send("Storage.getCookies")).cookies.find((c) => app.owns(c) && c.name === app.cookie)?.expires ?? null;
 
 // Opens the app and waits for its session cookie to move ahead, or for a sign-in page.
 async function useApp(cdp, page, sessionId, targetId, app) {
-  const was = await sessionExpiry(cdp, app);
-  // Opening the app would only start a signed-out session, which `wb sync` could copy over a good one.
-  if (was === null) return { name: app.name, status: "signed out", detail: `no ${app.cookie} cookie` };
+  const cookies = (await cdp.send("Storage.getCookies")).cookies.filter(app.owns);
+  const was = cookies.find((c) => c.name === app.cookie)?.expires ?? null;
+  // With neither a session nor a remember-me cookie, opening the app would only start a signed-out session.
+  if (was === null && !cookies.some((c) => app.remember?.test(c.name)))
+    return { name: app.name, status: "signed out", detail: `no ${app.cookie} cookie` };
   await page("Emulation.setScriptExecutionDisabled", { value: app.scripts === false });
   await navigate(cdp, page, sessionId, app.url);
   for (let i = 0; i < 40; i++) {
     const { targetInfo } = await cdp.send("Target.getTargetInfo", { targetId });
     if (SIGNED_OUT.test(targetInfo.url)) return { name: app.name, status: "signed out", detail: targetInfo.url.split("?")[0] };
     const expires = await sessionExpiry(cdp, app);
-    if (expires > was) return { name: app.name, status: "ok", expires, was };
+    if (expires > (was ?? 0)) return { name: app.name, status: "ok", expires, was };
     await sleep(500);
   }
   return { name: app.name, status: "error", detail: `its ${app.cookie} cookie didn't move ahead` };
@@ -954,12 +981,13 @@ async function useApp(cdp, page, sessionId, targetId, app) {
 
 // Uses each app in a tab of its own that sends nothing but GET requests and the
 // app's own token refresh. It never signs in: a signed-out app is only reported.
-async function keepAlive() {
-  if (signingIn()) return console.log("not now: signing in"), null;
+// Resolves to { results }, or to { skipped: why } when it doesn't run.
+async function keepAlive(apps = KEEPALIVE) {
+  if (signingIn()) return { skipped: "signing in" };
   // A recording gets the browser to itself, for up to an hour since the last run:
   // AMPECO's sign-in can't wait much longer.
   if (anyRecording() && Date.now() - (Date.parse(lastKeepAlive()?.at) || 0) < 60 * 60 * 1000)
-    return console.log("not now: an agent is recording"), null;
+    return { skipped: "an agent is recording" };
   const owner = `keepalive-${process.pid}`;
   const results = await withBrowser(async (cdp) => {
     const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank", newWindow: true, background: true });
@@ -976,7 +1004,7 @@ async function keepAlive() {
       await page("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
       await page("Page.enable");
       const results = [];
-      for (const app of KEEPALIVE)
+      for (const app of apps)
         results.push(await useApp(cdp, page, sessionId, targetId, app).catch((error) => ({ name: app.name, status: "error", detail: error.message })));
       return results;
     } finally {
@@ -985,8 +1013,7 @@ async function keepAlive() {
     }
   });
   fs.writeFileSync(KEEPALIVE_STATUS, JSON.stringify({ at: new Date().toISOString(), results }));
-  for (const r of results) console.log(`${describeSession(r)}${r.was ? ` (was ${clock(r.was * 1000)})` : ""}`);
-  return results;
+  return { results };
 }
 
 function lastKeepAlive() {
@@ -1008,7 +1035,10 @@ const describeSession = ({ name, status, detail, expires }) =>
   status === "ok" ? `${name} signed in until ${clock(expires * 1000)}` : status === "signed out" ? `${name} signed out (${detail})` : `${name}: ${detail}`;
 
 commands.keepalive = async () => {
-  const failed = (await keepAlive())?.filter((r) => r.status !== "ok") ?? [];
+  const { results, skipped } = await keepAlive();
+  if (skipped) return console.log(`not now: ${skipped}`);
+  for (const r of results) console.log(`${describeSession(r)}${r.was ? ` (was ${clock(r.was * 1000)})` : ""}`);
+  const failed = results.filter((r) => r.status !== "ok");
   if (failed.length)
     fail(`${failed.map((r) => r.name).join(" and ")} not kept alive${failed.some((r) => r.status === "signed out") ? "; sign in again with `wb signin` on the Mac" : ""}`);
 };
@@ -1034,9 +1064,28 @@ async function onSite(cdp, url, expression) {
   }
 }
 
-// The receiving half of `wb sync`, run over ssh on the other machine.
-commands.__import = async () => {
-  const { version, cookies, storage, from, exportedAt } = JSON.parse(readStdin());
+// What `wb sync` and `wb pull` carry, right after `wb keepalive` has used the
+// apps it knows, so their expiries are fresh. An app it finds signed out stays
+// behind, so a dead sign-in never replaces a working one on the other machine.
+// With only (app names), just those apps, and only those are used.
+async function exportSessions({ only } = {}) {
+  await restartIfUpdated();
+  const { results = [], skipped } = await keepAlive(only ? KEEPALIVE.filter((app) => only.includes(app.name)) : KEEPALIVE);
+  const carry = (c) => {
+    const app = KEEPALIVE.find((app) => app.owns(c));
+    return app ? results.some((r) => r.name === app.name && r.status === "ok") : !only;
+  };
+  const { cookies, storage } = await withBrowser(async (cdp) => ({
+    cookies: (await cdp.send("Storage.getCookies")).cookies.filter((c) => SYNC_DOMAINS.test(c.domain) && carry(c)),
+    storage: only
+      ? {}
+      : await onSite(cdp, SYNC_STORAGE.url,
+        `Object.fromEntries(${JSON.stringify(SYNC_STORAGE.keys)}.map((k) => [k, localStorage.getItem(k)]).filter(([, v]) => v !== null))`),
+  }));
+  return { version: 1, from: os.hostname(), exportedAt: new Date().toISOString(), cookies, storage, results, skipped };
+}
+
+async function importSessions({ version, cookies, storage = {} }) {
   if (version !== 1 || !Array.isArray(cookies)) fail("expected the cookies `wb sync` sends");
   const params = cookies.map((c) => {
     const p = Object.fromEntries(COOKIE_FIELDS.filter((k) => c[k] !== undefined).map((k) => [k, c[k]]));
@@ -1046,15 +1095,38 @@ commands.__import = async () => {
   await restartIfUpdated();
   const items = Object.entries(storage);
   await withBrowser(async (cdp) => {
-    await cdp.send("Storage.setCookies", { cookies: params });
+    if (params.length) await cdp.send("Storage.setCookies", { cookies: params });
     if (items.length)
       await onSite(cdp, SYNC_STORAGE.url, `for (const [k, v] of ${JSON.stringify(items)}) localStorage.setItem(k, v)`);
   });
-  console.log(`imported ${params.length} cookies and ${items.length} Linear settings from ${from} (${exportedAt})`);
-  // A copy from a machine that hasn't used the apps lately has older expiries,
-  // which would end the sessions here sooner. Using the apps moves them ahead again.
-  await keepAlive().catch((error) => console.error(`wb: keepalive: ${error.message}`));
+  return { cookies: params.length, settings: items.length };
+}
+
+// The receiving half of `wb sync`, run over ssh on the other machine.
+commands.__import = async () => {
+  const data = JSON.parse(readStdin());
+  const { cookies, settings } = await importSessions(data);
+  console.log(`imported ${cookies} cookies and ${settings} Linear settings from ${data.from} (${data.exportedAt})`);
 };
+
+// The sending half of `wb pull`, run over ssh on the machine that keeps the sign-ins alive.
+commands.__export = async () => console.log(JSON.stringify(await exportSessions({ only: KEEPALIVE.map((app) => app.name) })));
+
+// Runs `wb <args>` on host over ssh with input on its stdin, and resolves to its exit code and output.
+function remoteWb(host, args, input = "") {
+  return new Promise((resolve) => {
+    // A host that's offline, or a connection that dies on the way, fails within a minute instead of hanging.
+    const options = ["-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"];
+    const ssh = spawn("ssh", [...options, host, `bash -lc '~/dotfiles/bin/wb ${args}'`], { stdio: ["pipe", "pipe", "inherit"] });
+    let stdout = "";
+    ssh.stdout.on("data", (chunk) => (stdout += chunk));
+    // No ssh, or a host that hangs up before reading: the exit code says so.
+    ssh.on("error", () => {});
+    ssh.stdin.on("error", () => {});
+    ssh.on("close", (code) => resolve({ code, stdout }));
+    ssh.stdin.end(input);
+  });
+}
 
 function syncHosts() {
   try {
@@ -1072,27 +1144,16 @@ commands.sync = async (args) => {
 };
 
 // Sends the sessions to each host in turn, and returns the hosts that failed.
-async function syncTo(hosts) {
-  await restartIfUpdated();
-  const { cookies, storage } = await withBrowser(async (cdp) => ({
-    cookies: (await cdp.send("Storage.getCookies")).cookies.filter((c) => SYNC_DOMAINS.test(c.domain)),
-    storage: await onSite(cdp, SYNC_STORAGE.url,
-      `Object.fromEntries(${JSON.stringify(SYNC_STORAGE.keys)}.map((k) => [k, localStorage.getItem(k)]).filter(([, v]) => v !== null))`),
-  }));
-  const data = JSON.stringify({ version: 1, from: os.hostname(), exportedAt: new Date().toISOString(), cookies, storage });
+async function syncTo(hosts, data) {
+  data ??= await exportSessions();
+  if (data.skipped) console.log(`${KEEPALIVE.map((app) => app.name).join(" and ")} aren't copied: couldn't check them (${data.skipped})`);
+  for (const r of data.results.filter((r) => r.status !== "ok")) console.log(`${describeSession(r)}, so it isn't copied`);
+  const input = JSON.stringify(data);
   const failed = [];
   for (const host of hosts) {
     console.log(`${host}:`);
-    const code = await new Promise((resolve) => {
-      // A host that's offline, or a connection that dies on the way, fails within a minute instead of hanging.
-      const options = ["-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"];
-      const ssh = spawn("ssh", [...options, host, "bash -lc '~/dotfiles/bin/wb __import'"], { stdio: ["pipe", "inherit", "inherit"] });
-      // No ssh, or a host that hangs up before reading: the exit code says so.
-      ssh.on("error", () => {});
-      ssh.stdin.on("error", () => {});
-      ssh.on("close", resolve);
-      ssh.stdin.end(data);
-    });
+    const { code, stdout } = await remoteWb(host, "__import", input);
+    process.stdout.write(stdout);
     if (code !== 0) {
       console.error(`wb: ssh ${host} exited with ${code}`);
       failed.push(host);
@@ -1100,6 +1161,43 @@ async function syncTo(hosts) {
   }
   return failed;
 }
+
+// Takes the sign-ins host keeps alive with `wb keepalive`, instead of keeping
+// this machine's own copy alive (see KEEPALIVE).
+commands.pull = async ([host]) => {
+  if (!host) fail("usage: wb pull <ssh host>");
+  const { code, stdout } = await remoteWb(host, "__export");
+  if (code !== 0) fail(`ssh ${host} exited with ${code}`);
+  let data;
+  try {
+    // A login shell can print before wb does; wb's answer is the last line.
+    data = JSON.parse(stdout.trim().split("\n").at(-1));
+  } catch {
+    fail(`${host} didn't send sessions: ${stdout.trim().slice(0, 200)}`);
+  }
+  if (data.skipped) return console.log(`${host}: not now (${data.skipped})`);
+  console.log(`${host}: ${data.results.map(describeSession).join(", ")}`);
+  // Only what __export sends, whatever host says: Ground's and AMPECO's cookies.
+  const ours = data.cookies.filter((c) => KEEPALIVE.some((app) => app.owns(c)));
+  const { cookies } = await importSessions({ ...data, cookies: ours, storage: {} });
+  console.log(`imported ${cookies} cookies`);
+  // Something here (an agent opening Ground) can refresh first after Kinde's day
+  // is up, which leaves host's copy dead and this one the live one: send it back.
+  const dead = data.results.filter((r) => r.status !== "ok").map((r) => r.name);
+  let sendBackFailed = false;
+  if (dead.length) {
+    const back = await exportSessions({ only: dead });
+    if (back.skipped) console.log(`couldn't check ${dead.join(" and ")} here (${back.skipped}); trying again next time`);
+    else if (!back.results.some((r) => r.status === "ok")) console.log(`here too: ${back.results.map(describeSession).join(", ")}`);
+    else {
+      console.log("sending back what's still signed in here:");
+      sendBackFailed = (await syncTo([host], back)).length > 0;
+    }
+  }
+  // After the check above, so `wb status` shows what host found.
+  fs.writeFileSync(KEEPALIVE_STATUS, JSON.stringify({ at: data.exportedAt, from: host, results: data.results }));
+  if (sendBackFailed) fail(`couldn't send it back to ${host}`);
+};
 
 // ── Housekeeping ────────────────────────────────────────────────────────────
 
@@ -1113,7 +1211,7 @@ commands.status = async () => {
   const recordings = readdirSafe(RECORDINGS).filter((f) => activeRecording(path.join(RECORDINGS, f)));
   console.log(`recording ${recordings.length ? recordings.map((f) => f.replace(/\.json$/, "")).join(", ") : "none"}`);
   const last = lastKeepAlive();
-  if (last) console.log(`sessions  ${last.results.map(describeSession).join(", ")} (wb keepalive at ${clock(Date.parse(last.at))})`);
+  if (last) console.log(`sessions  ${last.results.map(describeSession).join(", ")} (wb keepalive at ${clock(Date.parse(last.at))}${last.from ? ` on ${last.from}` : ""})`);
 };
 
 commands.start = async () => {
@@ -1143,7 +1241,8 @@ const HELP = `wb: a headless Google Chrome for agents, signed in once. Each agen
   wb keepalive                    use Ground and AMPECO's admin, read-only, so their sign-ins don't end
   wb signin [url…]                sign in, in a normal Chrome window on the agents' profile
   wb sync [ssh host…]             copy BETA app and Linear sessions to other machines' wb
-                                  (by default, and after each wb signin: the hosts in ${SYNC_HOSTS})`;
+                                  (by default, and after each wb signin: the hosts in ${SYNC_HOSTS})
+  wb pull <ssh host>              take Ground and AMPECO's sign-ins from the machine that keeps them alive`;
 
 // ── Main ────────────────────────────────────────────────────────────────────
 

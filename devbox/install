@@ -113,6 +113,10 @@ configure() {
     done
     [[ -f "$HOME/.pi/agent/trust.json" ]] || printf '{ "%s/beta": true }\n' "$HOME" > "$HOME/.pi/agent/trust.json"
     rex skill setup >/dev/null
+
+    # The box, and only it, keeps wb's Ground and AMPECO sign-ins alive (jobs/jobs.json);
+    # the Mac takes them from it with `wb pull devbox`.
+    "$DOT/jobs/jobs" enable wb-keepalive
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
