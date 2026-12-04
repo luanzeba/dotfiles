@@ -1,6 +1,7 @@
 import AppKit
 import CoreServices
 import Foundation
+import ScriptingBridge
 import UniformTypeIdentifiers
 
 private let bundleIdentifier = "com.luanzeba.chrome-router"
@@ -133,84 +134,99 @@ private final class Router {
         }
     }
 
-    private func ordinaryChromeIsRunning() -> Bool {
+    /// Main Google Chrome processes (not their helpers) and their command lines.
+    private func chromeProcesses() -> [(pid: pid_t, command: String)] {
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-axo", "command="]
+        process.arguments = ["-axo", "pid=,command="]
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-
-        do {
-            try process.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard let commands = String(data: data, encoding: .utf8) else { return false }
-            return commands.split(separator: "\n").contains { rawCommand in
-                let command = rawCommand.trimmingCharacters(in: .whitespaces)
-                // Headless instances (work-browser's agent Chrome) have no windows and don't conflict.
-                return command.hasPrefix(chromePath)
-                    && !command.contains("--remote-debugging-port=\(debugPort)")
-                    && !command.contains("--headless")
-            }
-        } catch {
-            return false
+        guard (try? process.run()) != nil else { return [] }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { line in
+            let fields = line.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 1)
+            guard fields.count == 2, let pid = pid_t(fields[0]), fields[1].hasPrefix(chromePath) else { return nil }
+            return (pid, String(fields[1]))
         }
+    }
+
+    private func ordinaryChromeIsRunning() -> Bool {
+        // Headless instances (work-browser's agent Chrome) have no windows and don't conflict.
+        chromeProcesses().contains {
+            !$0.command.contains("--remote-debugging-port=\(debugPort)") && !$0.command.contains("--headless")
+        }
+    }
+
+    /// This Chrome, addressed by PID. `tell application "Google Chrome"` goes to the newest Chrome
+    /// process, which is often work-browser's headless one (its own user-data-dir), and that one has
+    /// none of these windows.
+    private func chrome() -> (app: SBApplication, pid: pid_t)? {
+        // Skip processes ScriptingBridge can't script, like one that just exited: asking them for
+        // windows would crash.
+        chromeProcesses()
+            .filter { $0.command.contains("--user-data-dir=\(defaultUserDataDir)") }
+            .lazy
+            .compactMap { process in SBApplication(processIdentifier: process.pid).map { ($0, process.pid) } }
+            .first { $0.app.responds(to: Selector(("windows"))) }
+    }
+
+    /// Sends what AppleScript's `activate` sends. ScriptingBridge's activate() leaves Chrome behind
+    /// the frontmost app when chrome-router isn't active itself, as with a Raycast hotkey.
+    private func activate(_ pid: pid_t) {
+        let event = NSAppleEventDescriptor(
+            eventClass: AEEventClass(kAEMiscStandards), eventID: AEEventID(kAEActivate),
+            targetDescriptor: NSAppleEventDescriptor(processIdentifier: pid),
+            returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+        _ = try? event.sendEvent(options: [.noReply], timeout: 5)
+    }
+
+    private func windows(of chrome: SBApplication) -> SBElementArray {
+        chrome.value(forKey: "windows") as! SBElementArray
     }
 
     private func focusProfile(_ profile: String) {
         let profileName = canonicalProfile(profile)
-        if debugEndpointAvailable(),
-           let windowID = windowState()[profileName],
-           activateWindow(windowID) {
+        // Look Chrome up before launching: if it's running, the process launched below only hands it
+        // the marker and exits, and until then it's a second scriptable Chrome on this profile.
+        let running = debugEndpointAvailable() ? chrome() : nil
+        if let running, let windowID = windowState()[profileName], activateWindow(windowID, in: running) {
             return
         }
 
         let marker = "http://127.0.0.1:9/chrome-router-focus/\(UUID().uuidString)"
         guard launchChrome(url: URL(string: marker), profile: profileName) else { return }
 
-        guard waitForDebugTarget(matching: marker) else {
+        guard waitForDebugTarget(matching: marker), let (chrome, pid) = running ?? chrome() else {
             fputs("chrome-router: Chrome did not expose the profile window on :\(debugPort).\n", stderr)
             closeDebugTarget(matching: marker)
             return
         }
 
-        let script = """
-        tell application "Google Chrome"
-          repeat 40 times
-            repeat with w in windows
-              try
-                set candidate to first tab of w whose URL is "\(marker)"
-                set tabTotal to count tabs of w
-                set windowID to id of w as text
-                set index of w to 1
-                activate
-                if tabTotal > 1 then
-                  close candidate
-                else
-                  set URL of candidate to "chrome://newtab/"
-                end if
-                return windowID
-              end try
-            end repeat
-            delay 0.05
-          end repeat
-          return ""
-        end tell
-        """
-
-        var error: NSDictionary?
-        if let result = NSAppleScript(source: script)?.executeAndReturnError(&error).stringValue,
-           let windowID = Int(result) {
-            var state = windowState()
-            state[profileName] = windowID
-            saveWindowState(state)
-            return
+        for _ in 0..<40 {
+            for case let window as SBObject in windows(of: chrome) {
+                guard let tabs = window.value(forKey: "tabs") as? SBElementArray,
+                      let urls = tabs.array(byApplying: Selector(("URL"))) as? [String],
+                      let index = urls.firstIndex(of: marker),
+                      let windowID = Int(window.value(forKey: "id") as? String ?? "") else { continue }
+                // `window` and `tabs` are references by index, so change the tab before reordering windows.
+                if urls.count > 1 {
+                    closeDebugTarget(matching: marker)
+                } else {
+                    (tabs.object(at: index) as? SBObject)?.setValue("chrome://newtab/", forKey: "URL")
+                }
+                window.setValue(1, forKey: "index")
+                activate(pid)
+                var state = windowState()
+                state[profileName] = windowID
+                saveWindowState(state)
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.05)
         }
 
-        if let error {
-            fputs("chrome-router: Could not inspect Chrome windows: \(error)\n", stderr)
-        }
+        fputs("chrome-router: Could not find the \(profileName) window in Chrome.\n", stderr)
         closeDebugTarget(matching: marker)
     }
 
@@ -244,21 +260,13 @@ private final class Router {
         }
     }
 
-    private func activateWindow(_ windowID: Int) -> Bool {
-        let script = """
-        tell application "Google Chrome"
-          try
-            set targetWindow to first window whose id is \(windowID)
-            set index of targetWindow to 1
-            activate
-            return "found"
-          on error
-            return "missing"
-          end try
-        end tell
-        """
-        var error: NSDictionary?
-        return NSAppleScript(source: script)?.executeAndReturnError(&error).stringValue == "found"
+    private func activateWindow(_ windowID: Int, in chrome: (app: SBApplication, pid: pid_t)) -> Bool {
+        let windows = windows(of: chrome.app)
+        guard let index = windows.array(byApplying: Selector(("id"))).firstIndex(where: { ($0 as? String) == String(windowID) }),
+              let window = windows.object(at: index) as? SBObject else { return false }
+        window.setValue(1, forKey: "index")
+        activate(chrome.pid)
+        return true
     }
 
     private func windowState() -> [String: Int] {
