@@ -932,13 +932,14 @@ const KEEPALIVE = [
   // refresh_token cookie a day ahead. The first refresh after that issues new
   // tokens, and Kinde's docs say the old refresh token then stops working.
   // Ground's cookies are on auth.beta.team, plus _kbrte, which tells Kinde's
-  // code there's a refresh token to use.
+  // code there's a refresh token to use. Only prod's: staging's Kinde
+  // (stg.auth.beta.team) has a refresh_token of its own that this never moves.
   {
     name: "Ground",
     url: "https://ground.beta.team/",
     cookie: "refresh_token",
     refresh: "https://auth.beta.team/oauth2/token",
-    owns: (c) => /(^|\.)auth\.beta\.team$/.test(c.domain) || (c.domain === ".beta.team" && c.name === "_kbrte"),
+    owns: (c) => /^\.?auth\.beta\.team$/.test(c.domain) || (c.domain === ".beta.team" && c.name === "_kbrte"),
   },
   // AMPECO's admin (Laravel) moves its session cookie two hours ahead on every
   // request, so the page alone, without its scripts, is enough. Signed in with
