@@ -1071,10 +1071,14 @@ async function onSite(cdp, url, expression) {
 // apps it knows, so their expiries are fresh. An app it finds signed out stays
 // behind, so a dead sign-in never replaces a working one on the other machine.
 // With only (app names), just those apps, and only those are used.
+// MSAL's msal.cache.encryption cookie stays behind: it's the key to the token
+// cache in that machine's localStorage (Forge, Outlook), which isn't copied, so
+// the other machine's key would only make its own cache unreadable.
 async function exportSessions({ only } = {}) {
   await restartIfUpdated();
   const { results = [], skipped } = await keepAlive(only ? KEEPALIVE.filter((app) => only.includes(app.name)) : KEEPALIVE);
   const carry = (c) => {
+    if (c.name === "msal.cache.encryption") return false;
     const app = KEEPALIVE.find((app) => app.owns(c));
     return app ? results.some((r) => r.name === app.name && r.status === "ok") : !only;
   };
