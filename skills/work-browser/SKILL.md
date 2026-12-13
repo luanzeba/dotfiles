@@ -1,6 +1,6 @@
 ---
 name: work-browser
-description: The agent's browser. Browse, research, test, screenshot and record web pages in a headless Google Chrome that's signed in to work apps (Ground, Operate, GitLab, AMPECO, Linear). Use for any task that needs a browser - reading web pages, checking UI changes on local dev servers, testing like a user, screenshots, demo videos, console errors, WebMCP tools. It never takes focus, and each agent gets its own tabs.
+description: The agent's browser. Browse, research, test, screenshot and record web pages in a headless Google Chrome that's signed in to work apps (Ground, Operate, GitLab, AMPECO, Linear, Microsoft 365 and Entra apps such as Forge). Use for any task that needs a browser - reading web pages, checking UI changes on local dev servers, testing like a user, screenshots, demo videos, console errors, WebMCP tools. It never takes focus, and each agent gets its own tabs.
 ---
 
 # work-browser
@@ -44,4 +44,5 @@ Ground's sign-in ends after a day unused, and AMPECO admin's after two hours. Th
 
 - Use `wb` for all browsing. Don't open URLs with `open`, and don't drive the user's own Chrome (port 9222) unless they ask you to troubleshoot it (web-browser skill).
 - Don't run `wb stop` or `wb signin`: other agents share this browser.
+- Never approve a sign-in with the browser's Microsoft session: don't enter device codes (`login.microsoft.com/device`, AWS SSO's device page) or accept consent prompts. Give the code or link to the user instead.
 - Run `wb close --all` when your task is done. Links that open a new tab switch you to it; `wb tabs` and `wb tab <n>` move between your tabs.

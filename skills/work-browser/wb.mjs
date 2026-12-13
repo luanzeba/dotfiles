@@ -41,10 +41,12 @@ const COMMON_FLAGS = [
 ];
 
 // What `wb sync` copies: BETA's apps (Ground, Operate, GitLab, AMPECO's
-// cp.watts, and their Kinde sign-in at auth.beta.team) and Linear. Nothing
-// else, so a Microsoft (Entra) or AWS session, which could approve new sign-ins
-// including AWS SSO, stays on the machine where you signed in.
-const SYNC_DOMAINS = /(^|\.)(beta\.team|linear\.app)$/;
+// cp.watts, and their Kinde sign-in at auth.beta.team), Linear, and the
+// Microsoft (Entra) sign-in, so the other machine's wb opens Microsoft 365
+// (Outlook, OneDrive, SharePoint) and Entra apps such as Forge as you. That
+// sign-in can also approve new ones, AWS SSO's included. AWS's own sessions
+// stay on the machine where you signed in.
+const SYNC_DOMAINS = /(^|\.)(beta\.team|linear\.app|login\.microsoftonline\.com)$/;
 // Linear's API also wants two localStorage entries (who you are, which client)
 // with its cookie. `robots.txt` is on Linear's site without starting the app.
 const SYNC_STORAGE = { url: "https://linear.app/robots.txt", keys: ["ApplicationStore", "clientId"] };
