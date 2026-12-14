@@ -22,5 +22,12 @@
     "schedule": "*/30 * * * *",
     "command": "\"$DOTFILES_DIR/bin/wb\" keepalive",
     "timeout": "5m"
+  },
+  "devbox-logins": {
+    "description": "On the devbox, weekday mornings: if the AWS SSO or Tailscale SSH check has expired, open a Rex tab for Luan to approve it",
+    "schedule": "0 7 * * 1-5",
+    "command": "\"$DOTFILES_DIR/devbox/logins/devbox-logins\" --focus",
+    "requires": "rex --autostart=false ls --json | jq -e '.sessions | length > 0' >/dev/null",
+    "timeout": "5m"
   }
 }

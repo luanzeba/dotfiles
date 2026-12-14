@@ -36,7 +36,7 @@ check_installed() {
 check_configured() {
     supported_platform || return 0
     [[ -L "$HOME/.devbox.sh" && -L "$HOME/.gitconfig-devbox" && -L "$HOME/.config/jj/conf.d/devbox.toml" ]] \
-        && [[ -L "$HOME/.local/share/forge-wb-auth" ]] \
+        && [[ -L "$HOME/.local/share/forge-wb-auth" && -L "$HOME/.local/bin/devbox-logins" ]] \
         && [[ "$(getent passwd "$(id -un)" | cut -d: -f7)" == "$(command -v zsh)" ]]
 }
 
@@ -107,6 +107,9 @@ configure() {
     mkdir -p "$HOME/.local/share"
     ln -sfn "$SCRIPT_DIR/forge-wb-auth" "$HOME/.local/share/forge-wb-auth"
 
+    # The AWS SSO and Tailscale SSH logins, approved by Luan from a Rex tab: logins/README.md.
+    ln -sf "$SCRIPT_DIR/logins/devbox-logins" "$HOME/.local/bin/devbox-logins"
+
     # Pi: pi/install linked AGENTS.md and the extensions; settings.json comes from
     # ~/beta/devbox's push-config.
     mkdir -p "$HOME/.pi/agent/skills"
@@ -120,8 +123,9 @@ configure() {
     rex skill setup >/dev/null
 
     # The box, and only it, keeps wb's Ground and AMPECO sign-ins alive (jobs/jobs.json);
-    # the Mac takes them from it with `wb pull devbox`.
-    "$DOT/jobs/jobs" enable wb-keepalive
+    # the Mac takes them from it with `wb pull devbox`. devbox-logins opens the logins tab on
+    # weekday mornings.
+    "$DOT/jobs/jobs" enable wb-keepalive devbox-logins
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then

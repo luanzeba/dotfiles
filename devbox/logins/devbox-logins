@@ -1,0 +1,464 @@
+#!/usr/bin/env bash
+# The devbox's two logins that expire, approved by Luan from a Rex tab (README.md here):
+#   - AWS IAM Identity Center, sso-session betatech (beta-prod, beta-dev, dev-gse): about 8 hours.
+#   - Tailscale SSH "check" mode for the charger cubes: about 12 hours, one approval for every cube.
+# When one has expired, this opens one tab, "logins: approve AWS + Tailscale", in Luan's Rex session.
+# The tab runs the AWS device-code login and an ssh that waits on the Tailscale check, shows their
+# links, and closes itself once both are approved. Nothing here approves a login: only Luan does,
+# from his Mac. The links and the code appear only in that tab; nothing is logged or printed elsewhere.
+set -u
+
+TITLE='logins: approve AWS + Tailscale'
+SSO_SESSION=betatech
+CHECK_PROFILE=beta-prod
+# Always-on cubes for the Tailscale check, in order: the first that answers decides. The ssh runs
+# `true` there and nothing else.
+DEFAULT_CUBES='beta-gse-ub06276 beta-gse-ua72625 beta-gse-ub06280 beta-gse-ua72622'
+read -r -a CUBES <<<"${DEVBOX_LOGINS_CUBES:-$DEFAULT_CUBES}"
+# BatchMode: ssh never waits on a prompt nobody sees. accept-new: a cube's host key is trusted the first
+# time and a changed one is refused (then the next cube is tried).
+SSH_OPTS=(-n -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8)
+RUN_DIR=${XDG_RUNTIME_DIR:-/tmp}
+STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/devbox-logins
+SELF=$(readlink -f "${BASH_SOURCE[0]}")
+DRY_TIMEOUT=${DEVBOX_LOGINS_DRY_TIMEOUT:-60}
+WAIT_MAX=3600
+# Never start a Rex server from here (the timer runs without one in its environment).
+REX=(rex --autostart=false)
+
+usage() {
+  cat <<'EOF'
+Usage: devbox-logins [--check | --wait] [--force] [--aws-only | --tailscale-only]
+                     [--dry-run] [--focus] [--session SESSION]
+
+Checks the devbox's AWS SSO login (sso-session betatech, checked with beta-prod) and the
+Tailscale SSH check for the charger cubes. When one has expired, opens one Rex tab,
+"logins: approve AWS + Tailscale", in Luan's Rex session with the links for him to approve.
+The tab closes itself once everything is approved. If the tab is already open, it opens no
+other, unless the open one lacks a login that has expired since: then one tab for both
+replaces it.
+
+  --check            only report; exit 0 when the selected logins are valid, 1 otherwise
+  --wait             after opening or finding the tab, wait until the selected logins are
+                     valid or the tab closes (up to an hour); exit 0 when they're valid
+  --force            open the tab without checking (AWS signs in again even if still valid)
+  --aws-only         only the AWS login
+  --tailscale-only   only the Tailscale check
+  --dry-run          the tab shows fake links and nothing logs in: a key "approves" them,
+                     or the tab closes after 60 s (DEVBOX_LOGINS_DRY_TIMEOUT)
+  --focus            make the tab the active one (otherwise it opens in the background,
+                     marked as waiting on Luan)
+  --session SESSION  the Rex session, or a block in it, for the tab (or DEVBOX_LOGINS_SESSION);
+                     by default the session the Rex app on the Mac shows, else the last one
+                     used, else the only one
+
+DEVBOX_LOGINS_CUBES overrides the cubes probed for the Tailscale check (space-separated).
+EOF
+}
+
+die() { echo "devbox-logins: $*" >&2; exit 2; }
+
+mode=open aws=1 ts=1 force='' dry='' focus=false wait='' SESSION=${DEVBOX_LOGINS_SESSION:-}
+while [ $# -gt 0 ]; do
+  case $1 in
+    --check) mode=check ;;
+    --wait) wait=1 ;;
+    --force) force=1 ;;
+    --aws-only) ts='' ;;
+    --tailscale-only) aws='' ;;
+    --dry-run) dry=1 ;;
+    --focus) focus=true ;;
+    --session) [ $# -ge 2 ] || die "--session needs a value"; SESSION=$2; shift ;;
+    --session=*) SESSION=${1#*=} ;;
+    __window) mode=window ;; # what the tab runs
+    -h | --help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+  shift
+done
+[ -n "$aws$ts" ] || die "--aws-only and --tailscale-only together leave nothing to do"
+
+## Checks. They print only a state and, for errors, a reason without links.
+
+no_links() { sed -E 's#https?://[^[:space:]]+#<link>#g' | tr -d '\r' | grep -v '^[[:space:]]*$' | tail -1 | cut -c1-200; }
+
+# valid | expired | error: <reason>. Anything but valid needs the login.
+aws_status() {
+  local err rc
+  err=$(timeout 20 aws sts get-caller-identity --profile "$CHECK_PROFILE" 2>&1 >/dev/null)
+  rc=$?
+  if [ $rc -eq 0 ]; then echo valid
+  elif [ $rc -eq 124 ]; then echo "error: aws sts timed out after 20 s"
+  else
+    case $err in
+      *xpired* | *"refresh failed"* | *"otherwise invalid"* | *"aws sso login"* | *"SSO Token"* | *Unauthorized*) echo expired ;;
+      *) echo "error: $(no_links <<<"$err")" ;;
+    esac
+  fi
+}
+
+# One non-interactive ssh to a cube: 0 valid, 1 the check is needed, 2 no answer (the reason in
+# $PROBE_ERR). Stops at the check's message instead of waiting on it, and never shows its link.
+PROBE_ERR=''
+ts_probe() {
+  local out pid i rc=2
+  out=$(mktemp "$RUN_DIR/devbox-logins-probe.XXXXXX") || return 2
+  ssh "${SSH_OPTS[@]}" root@"$1" true >"$out" 2>&1 &
+  pid=$!
+  for ((i = 0; i < 75; i++)); do # 15 s
+    if grep -q 'requires an additional check' "$out"; then rc=1; break; fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+      wait "$pid" && rc=0
+      grep -q 'requires an additional check' "$out" && rc=1
+      break
+    fi
+    sleep 0.2
+  done
+  kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  PROBE_ERR=$(no_links <"$out")
+  [ $i -lt 75 ] || PROBE_ERR="no answer in 15 s"
+  rm -f "$out"
+  return $rc
+}
+
+# "valid <cube>" | "expired <cube>" | "unknown <reason>"
+ts_status() {
+  local host last=''
+  for host in "${CUBES[@]}"; do
+    ts_probe "$host"
+    case $? in
+      0) echo "valid $host"; return ;;
+      1) echo "expired $host"; return ;;
+    esac
+    last="$host: ${PROBE_ERR:-no output}"
+  done
+  echo "unknown no cube answered (last: $last)"
+}
+
+# Prints a line per selected login, sets need_aws, need_ts and unknown, and succeeds when all are valid.
+report() {
+  local s detail
+  need_aws='' need_ts='' unknown=''
+  if [ -n "$aws" ]; then
+    s=$(aws_status)
+    echo "AWS SSO ($SSO_SESSION, checked with $CHECK_PROFILE): $s"
+    [ "$s" = valid ] || need_aws=1
+  fi
+  if [ -n "$ts" ]; then
+    read -r s detail < <(ts_status)
+    case $s in
+      valid) echo "Tailscale SSH check (cube $detail): valid" ;;
+      expired) echo "Tailscale SSH check (cube $detail): expired"; need_ts=1 ;;
+      *) echo "Tailscale SSH check: unknown, $detail"; unknown=1 ;;
+    esac
+  fi
+  [ -z "$need_aws$need_ts$unknown" ]
+}
+
+## Luan's Rex session and the tab.
+
+# The session for the tab: --session, else the one the Rex app on the Mac is attached to (and
+# remembered for the morning, when the Mac may be asleep), else the remembered one, else the only one.
+resolve_session() {
+  local all app saved pick
+  all=$("${REX[@]}" ls --json 2>/dev/null | jq -r '.sessions[].session_id' 2>/dev/null)
+  [ -n "$all" ] || { echo "devbox-logins: can't reach the Rex server, or it has no session" >&2; return 1; }
+  if [ -n "$SESSION" ]; then
+    pick=$("${REX[@]}" window ls -s "$SESSION" --json 2>/dev/null | jq -r '.session_id // empty')
+    [ -n "$pick" ] || { echo "devbox-logins: no Rex session or block $SESSION" >&2; return 1; }
+    echo "$pick"
+    return
+  fi
+  app=$("${REX[@]}" client ls --json 2>/dev/null |
+    jq -r '[.clients[]? | select(.info.kind == "app" and .connection_state == "connected") | .session_ids[]?] | unique | .[]')
+  saved=$(cat "$STATE_DIR/session" 2>/dev/null)
+  if [ -n "$saved" ] && grep -qxF "$saved" <<<"$all" && { [ -z "$app" ] || grep -qxF "$saved" <<<"$app"; }; then
+    pick=$saved
+  elif [ "$(grep -c . <<<"$app")" = 1 ]; then
+    pick=$app
+    mkdir -p "$STATE_DIR" && printf '%s\n' "$pick" >"$STATE_DIR/session"
+  elif [ "$(grep -c . <<<"$all")" = 1 ]; then
+    pick=$all
+  else
+    echo "devbox-logins: several Rex sessions and none to pick; pass --session" >&2
+    return 1
+  fi
+  echo "$pick"
+}
+
+# The open logins tab, in any session: "<window id> <aws> <ts>", with 1 or - for the logins it
+# covers, read from its program's arguments (a dry run covers none). A tab with the title that no
+# longer runs this program is closed, so it can't block new ones: a pane Rex kept open after a
+# failure, or the plain shell Rex restores in its place after a restart.
+find_window() {
+  local s w b proc pid args
+  for s in $("${REX[@]}" ls --json 2>/dev/null | jq -r '.sessions[].session_id' 2>/dev/null); do
+    while read -r w b; do
+      proc=$("${REX[@]}" block call -b "$b" process 2>/dev/null)
+      pid=$(jq -r '.child.pid // empty' <<<"$proc" 2>/dev/null)
+      args=" $([ -n "$pid" ] && tr '\0' ' ' 2>/dev/null </proc/"$pid"/cmdline) "
+      if [ -n "$proc" ] && [ "${args#* __window }" = "$args" ]; then
+        "${REX[@]}" window close "$w" >/dev/null 2>&1
+        continue
+      fi
+      case $args in
+        *" --dry-run "*) echo "$w - -" ;;
+        *" --aws-only "*) echo "$w 1 -" ;;
+        *" --tailscale-only "*) echo "$w - 1" ;;
+        *) echo "$w 1 1" ;;
+      esac
+      return
+    done < <("${REX[@]}" window ls -s "$s" --json 2>/dev/null |
+      jq -r --arg t "$TITLE" '.windows[] | select(.label == $t) | "\(.window_id) \(.focused_block_id)"')
+  done
+}
+
+open_flow() {
+  local session win has_aws has_ts out args=()
+  command -v jq >/dev/null || die "jq not found"
+  command -v rex >/dev/null || die "rex not found"
+  # One caller at a time decides whether to open the tab.
+  exec 9>"$RUN_DIR/devbox-logins.lock"
+  flock -w 120 9 || die "another devbox-logins has held the lock for 2 minutes"
+  session=$(resolve_session) || exit 2
+  need_aws='' need_ts='' unknown=''
+  if [ -n "$force" ]; then need_aws=$aws need_ts=$ts; else report; fi
+  if [ -z "$need_aws$need_ts" ]; then
+    [ -n "$unknown" ] && exit 1
+    echo "Nothing to approve."
+    exit 0
+  fi
+  read -r win has_aws has_ts < <(find_window)
+  # A dry run never replaces a tab.
+  if [ -n "$win" ] && { [ -n "$dry" ] ||
+    { { [ -z "$need_aws" ] || [ "$has_aws" = 1 ]; } && { [ -z "$need_ts" ] || [ "$has_ts" = 1 ]; }; }; }; then
+    echo "The tab \"$TITLE\" is already open in Luan's Rex session ($win)."
+  else
+    # An open tab that lacks a login that has expired since is replaced by one tab for both. What
+    # it covers is still pending, or it would have closed.
+    [ "$has_aws" = 1 ] && need_aws=1
+    [ "$has_ts" = 1 ] && need_ts=1
+    args=(__window)
+    [ -n "$need_aws" ] || args+=(--tailscale-only)
+    [ -n "$need_ts" ] || args+=(--aws-only)
+    [ -n "$force" ] && args+=(--force)
+    [ -n "$dry" ] && args+=(--dry-run)
+    out=$("${REX[@]}" window new "$TITLE" -s "$session" -c "$HOME" --focus="$focus" --json -- \
+      env DEVBOX_LOGINS_CUBES="${CUBES[*]}" DEVBOX_LOGINS_DRY_TIMEOUT="$DRY_TIMEOUT" "$SELF" "${args[@]}") ||
+      die "couldn't open the Rex tab in $session"
+    echo "Opened the tab \"$TITLE\" in Luan's Rex session ($session, $(jq -r '.window_id' <<<"$out"))."
+    echo "Luan approves the links there; the tab closes itself when they're done."
+    if [ -n "$win" ]; then
+      "${REX[@]}" window close "$win" >/dev/null 2>&1
+      echo "It replaces the open tab ($win), which lacked a login that has expired since."
+    fi
+  fi
+  exec 9>&-
+  [ -n "$wait" ] || exit 0
+
+  echo "Waiting for Luan (up to $((WAIT_MAX / 60)) minutes)..."
+  # Until the tab closes, or the logins asked for are valid (the tab may also wait on the other).
+  local start=$SECONDS next=$((SECONDS + 60))
+  while [ -n "$(find_window)" ] && [ $((SECONDS - start)) -lt "$WAIT_MAX" ]; do
+    if [ -z "$dry" ] && [ "$SECONDS" -ge "$next" ]; then
+      report >/dev/null && break
+      next=$((SECONDS + 60))
+    fi
+    sleep 5
+  done
+  if [ -n "$dry" ]; then echo "The dry-run tab closed."; exit 0; fi
+  report
+}
+
+## The tab.
+
+B=$'\033[1m' D=$'\033[2m' G=$'\033[32m' Y=$'\033[33m' INV=$'\033[1;7m' N=$'\033[0m'
+
+# shellcheck disable=SC1003 # ESC \\ ends the sequence
+link() { printf '\033]8;;%s\033\\%s\033]8;;\033\\' "$1" "$2"; } # OSC 8: clickable whatever the wrapping
+
+# Program Status Protocol (OSC 7501): Rex marks the tab and session as waiting on Luan, or done.
+program_status() {
+  local body="state=$1:app=devbox-logins"
+  [ "$1" = blocked ] && body+=":kind=auth"
+  [ -n "${2:-}" ] && body+=":msg=$(printf '%s' "$2" | base64 -w0)"
+  # shellcheck disable=SC1003
+  printf '\033]7501;%s\033\\' "$body"
+}
+
+# The device-code URL that fills in the code (the one after "autofill"), and the code.
+aws_url() { awk 'found && /^https:\/\// { print; exit } /autofill the code/ { found = 1 }' "$T/aws.out" 2>/dev/null; }
+aws_code() { awk 'found && NF { print $1; exit } /Then enter the code/ { found = 1 }' "$T/aws.out" 2>/dev/null; }
+ts_url() { tr -d '\r' <"$T/ts.out" 2>/dev/null | grep -Eo 'https://login\.tailscale\.com/[^[:space:]]+' | tail -1; }
+
+compose() {
+  local url code err host full=''
+  printf '\n  %sDevbox logins%s: open each link on your Mac and approve it.\n' "$B" "$N"
+  if [ -n "$dry" ]; then
+    printf '  %sDRY RUN: fake links, nothing logs in. Any key pretends you approved.%s\n' "$Y" "$N"
+  else
+    printf '  This tab closes itself once everything is approved. q quits.\n'
+  fi
+  if [ -n "$aws" ]; then
+    printf '\n  %sAWS SSO%s  (%s: beta-prod, beta-dev, dev-gse)\n' "$B" "$N" "$SSO_SESSION"
+    if [ -e "$T/aws.ok" ]; then
+      printf '     %s✓ signed in%s\n' "$G" "$N"
+    elif grep -q 'Successfully logged into' "$T/aws.out" 2>/dev/null; then
+      printf '     ✓ approved, checking...\n'
+      err=$(cat "$T/aws.err" 2>/dev/null)
+      [ -n "$err" ] && printf '     %s(last check: %s)%s\n' "$D" "$err" "$N"
+    else
+      url=$(aws_url) code=$(aws_code)
+      if [ -n "$url" ]; then
+        [ -n "$code" ] && printf '     Code  %s %s %s  the page should show the same code\n' "$INV" "$code" "$N"
+        printf '     %s\n' "$(link "$url" "${B}▶ Open the AWS sign-in page${N}")"
+        full=$url
+      else
+        printf '     ... getting a sign-in link\n'
+        err=$(cat "$T/aws.err" 2>/dev/null)
+        [ -n "$err" ] && printf '     %s(last try: %s)%s\n' "$D" "$err" "$N"
+      fi
+    fi
+  fi
+  if [ -n "$ts" ]; then
+    host=$(cat "$T/ts.host" 2>/dev/null)
+    printf '\n  %sTailscale SSH check%s  (all charger cubes, asked through %s)\n' "$B" "$N" "${host:-a cube}"
+    if [ -e "$T/ts.ok" ]; then
+      printf '     %s✓ approved%s\n' "$G" "$N"
+    else
+      url=$(ts_url)
+      if [ -n "$url" ]; then
+        printf '     %s\n' "$(link "$url" "${B}▶ $url${N}")"
+      else
+        printf '     ... connecting\n'
+        err=$(cat "$T/ts.err" 2>/dev/null)
+        [ -n "$err" ] && printf '     %s(last try: %s)%s\n' "$D" "$err" "$N"
+      fi
+    fi
+  fi
+  # Last, as it wraps over many lines: the AWS link as text, for a terminal that can't open the one above.
+  [ -n "$full" ] && printf '\n  %sThe AWS link in full:%s\n  %s\n' "$D" "$N" "$(link "$full" "$full")"
+  return 0
+}
+
+# Done as soon as the login is valid, however it got there; --force signs in once regardless.
+aws_worker() {
+  local st again=$force
+  while :; do
+    [ -z "$again" ] && [ "$(aws_status)" = valid ] && break
+    again=''
+    if PYTHONUNBUFFERED=1 aws sso login --sso-session "$SSO_SESSION" --use-device-code --no-browser \
+      >"$T/aws.out" 2>&1 </dev/null; then
+      # Approved. Sign in again only if the token is the problem, not for an STS error.
+      rm -f "$T/aws.err"
+      while st=$(aws_status); [ "${st#error: }" != "$st" ]; do
+        printf '%s\n' "${st#error: }" >"$T/aws.err"
+        sleep 10
+      done
+      [ "$st" = valid ] && break
+    else
+      no_links <"$T/aws.out" >"$T/aws.err" # usually the code expired: a new one follows
+      sleep 5
+    fi
+  done
+  : >"$T/aws.ok"
+}
+
+ts_worker() {
+  local i=0 host pid t
+  while :; do
+    host=${CUBES[i % ${#CUBES[@]}]}
+    printf '%s\n' "$host" >"$T/ts.host"
+    ssh "${SSH_OPTS[@]}" root@"$host" true >"$T/ts.out" 2>&1 &
+    pid=$!
+    # 30 s for the cube to show the link, then 15 minutes for Luan; an older link is replaced.
+    for ((t = 0; t < 900; t++)); do
+      kill -0 "$pid" 2>/dev/null || break
+      [ $t -lt 30 ] || grep -q 'login\.tailscale\.com' "$T/ts.out" || break
+      sleep 1
+    done
+    kill "$pid" 2>/dev/null
+    if wait "$pid"; then
+      : >"$T/ts.ok"
+      return
+    fi
+    # No link means the cube didn't answer: try the next one.
+    if ! grep -q 'login\.tailscale\.com' "$T/ts.out"; then
+      i=$((i + 1))
+      { printf '%s: ' "$host"; no_links <"$T/ts.out" | grep . || echo "no answer in 30 s"; } >"$T/ts.err"
+    fi
+    sleep 3
+  done
+}
+
+dry_links() {
+  printf '%s\n' 'Browser will not be automatically opened.' 'Please visit the following URL:' '' \
+    'https://example.invalid/devbox-logins-dry-run/aws' '' 'Then enter the code:' '' 'DRYR-UNXX' '' \
+    'Alternatively, you may visit the following URL which will autofill the code upon loading:' \
+    'https://example.invalid/devbox-logins-dry-run/aws?user_code=DRYR-UNXX' >"$T/aws.out"
+  printf '%s\n' '# Tailscale SSH requires an additional check.' \
+    '# To authenticate, visit: https://login.tailscale.com/a/devbox-logins-dry-run' >"$T/ts.out"
+  echo "${CUBES[0]}" >"$T/ts.host"
+}
+
+all_done() { { [ -z "$aws" ] || [ -e "$T/aws.ok" ]; } && { [ -z "$ts" ] || [ -e "$T/ts.ok" ]; }; }
+
+# Rex starts the tab's program as its own process group, so kill 0 stops the workers and their ssh/aws.
+cleanup() {
+  trap '' TERM
+  kill 0 2>/dev/null
+  rm -rf "$T"
+  printf '\033[?25h'
+}
+
+run_window() {
+  local screen last='' key started=$SECONDS what timed_out=''
+  T=$(mktemp -d "$RUN_DIR/devbox-logins.XXXXXX") || exit 1
+  trap cleanup EXIT
+  trap 'exit 130' INT TERM HUP
+  trap 'last=' WINCH
+  if [ -z "$ts" ]; then what='AWS login'
+  elif [ -z "$aws" ]; then what='Tailscale login'
+  else what='AWS and Tailscale logins'; fi
+  printf '\033[?25l'
+  program_status blocked "Approve the $what on your Mac"
+  printf '\a'
+  if [ -n "$dry" ]; then
+    dry_links
+  else
+    [ -n "$aws" ] && aws_worker &
+    [ -n "$ts" ] && ts_worker &
+  fi
+  while :; do
+    screen=$(compose)
+    if [ "$screen" != "$last" ]; then
+      printf '\033[H\033[2J\033[3J%s\n' "$screen"
+      last=$screen
+    fi
+    all_done && break
+    if [ -t 0 ]; then
+      if read -rsn1 -t 1 key; then
+        if [ -n "$dry" ]; then : >"$T/aws.ok"; : >"$T/ts.ok"
+        elif [ "$key" = q ]; then exit 130; fi
+      fi
+    else
+      sleep 1
+    fi
+    if [ -n "$dry" ] && [ $((SECONDS - started)) -ge "$DRY_TIMEOUT" ]; then timed_out=1; break; fi
+  done
+  if [ -n "$timed_out" ]; then
+    program_status clear
+    printf '\n  Dry run: no key in %s s, closing.\n' "$DRY_TIMEOUT"
+  else
+    program_status 'done' "$what approved"
+    printf '\n  %s✓ Done.%s Closing this tab.\n' "$G" "$N"
+  fi
+  sleep 2 # then the program ends, and Rex closes the tab with it
+}
+
+case $mode in
+  check) report ;;
+  window) run_window ;;
+  *) open_flow ;;
+esac
