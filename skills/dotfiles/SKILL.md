@@ -52,7 +52,7 @@ See [references/tool-template.md](references/tool-template.md) for the install s
 | AWS CLI | `aws/` | `~/.aws/config` | Yes (Nix flake: awscli2, opt-in) |
 | Trino CLI | `trino/` | N/A | Yes (Nix wrapper + JRE, latest GitHub release jar in `~/.local/trino/`; opt-in) |
 | 1Password CLI | `1password/` | N/A | Yes (Nix flake: 1password-cli) |
-| Devbox | `devbox/` | `~/.devbox.sh` (sourced by every shell), `~/.gitconfig-devbox`, `~/.config/jj/conf.d/devbox.toml`, `~/.trino_config` | Yes (the Ubuntu work box only; run by `~/beta/devbox`'s `bootstrap/user.sh`). On the box, relink with `dot install devbox`: `dot install skills` links the personal skills too, and a bare `dot install` runs the laptop's full install |
+| Devbox | `devbox/` | `~/.devbox.sh` (sourced by every shell), `~/.gitconfig-devbox`, `~/.config/jj/conf.d/devbox.toml`, `~/.trino_config`, `~/.local/share/forge-wb-auth` (forge signed in through wb) | Yes (the Ubuntu work box only; run by `~/beta/devbox`'s `bootstrap/user.sh`). On the box, relink with `dot install devbox`: `dot install skills` links the personal skills too, and a bare `dot install` runs the laptop's full install |
 
 ## Platform Support
 

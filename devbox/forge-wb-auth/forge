@@ -1,0 +1,16 @@
+#!/bin/sh
+# forge, signed in through wb's Microsoft session (see README.md here).
+# Puts this directory's az first on PATH for forge and the commands it runs, nowhere else.
+DIR="$(cd "$(dirname "$0")" && pwd)"
+FORGE="$HOME/.local/bin/forge"
+[ -x "$FORGE" ] || { echo "forge-wb-auth: no forge CLI at $FORGE (npm install -g @beta/forge, from the Beta npm registry)" >&2; exit 1; }
+# Check the sign-in first: forge hides az's own error behind "Run: az login …", which is the
+# wrong advice here (Conditional Access blocks az's device-code sign-in in BETA's tenant).
+# Help, version and a bare `forge` need no token.
+check=$#
+for a in "$@"; do case "$a" in -h | --help | -v | --version) check=0 ;; esac; done
+if [ "$check" -gt 0 ] && [ -z "${FORGE_TOKEN:-}" ]; then
+  "$DIR/bin/az" account get-access-token --scope api://a489fb86-6494-40b1-85e5-d0ce9887fc21/user_impersonation \
+    --query accessToken -o tsv >/dev/null || exit 1
+fi
+PATH="$DIR/bin:$PATH" exec "$FORGE" "$@"

@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# An `az` for the forge CLI only (see ../README.md). forge mints its token with
+#   az account get-access-token --scope <Forge scope> --query accessToken -o tsv
+# This answers that one call with the token Forge's own web app keeps in wb's localStorage
+# ("forge-id-token"), which the page renews from wb's Microsoft session. It never signs in,
+# enters a code or accepts a prompt: when Forge's page isn't signed in, it fails and says so.
+#
+# Not on PATH on purpose: ../forge puts this directory first for forge alone.
+# The token goes only to stdout, which forge captures; nothing is written to disk.
+set -u
+
+FORGE_CLIENT="a489fb86-6494-40b1-85e5-d0ce9887fc21"
+FORGE_SCOPE="api://$FORGE_CLIENT/user_impersonation"
+FORGE_HOST="forge.apps.beta.team"
+WB="$HOME/.local/bin/wb"
+# Seconds the token must still be valid. A CLI command uses the one token it mints for the whole
+# run (forge publish builds, uploads, then polls for up to 30 min); fresh tokens last 60-90 min.
+MIN_LEFT="${FORGE_WB_MIN_LEFT:-2700}"
+# Seconds to wait for the page to have such a token; under pi's 60 s MCP request timeout, so pi
+# shows this script's message when it starts `forge mcp` (../forge checks the sign-in first).
+WAIT="${FORGE_WB_WAIT:-40}"
+SIGNED_OUT_GRACE=20                    # seconds on a non-Forge page (a silent sign-in redirect) before giving up
+
+die() { echo "forge-wb-auth: $*" >&2; exit 1; }
+
+[ "$*" = "account get-access-token --scope $FORGE_SCOPE --query accessToken -o tsv" ] ||
+  die "this az only answers forge's token call; got: az $*"
+
+# A tab of its own, closed on exit.
+export WB_OWNER="forge-wb-auth-$$"
+trap '"$WB" close --all >/dev/null 2>&1' EXIT
+
+"$WB" open "https://$FORGE_HOST/" >/dev/null 2>&1 || die "wb couldn't open https://$FORGE_HOST/ (is wb working? try: wb status)"
+
+# "<host> <seconds left on the stored token (negative once expired), or none>": never the token itself.
+STATUS='(() => { const now = Math.floor(Date.now() / 1000); let left = "none";
+  if (location.host === "'"$FORGE_HOST"'") { try { const e = JSON.parse(localStorage.getItem("forge-id-token"));
+    if (e && typeof e.token === "string" && e.token && typeof e.exp === "number") left = e.exp - now; } catch {} }
+  return location.host + " " + left; })()'
+# Drops MSAL's cached Forge access token and reloads, so the page gets a new one with its refresh
+# token (or a silent sign-in through Microsoft). Leaves the account, refresh token and ID token alone.
+REFRESH='(() => { for (const k of Object.keys(localStorage))
+  if (k.includes("|accesstoken|") && k.includes("'"$FORGE_CLIENT"'")) localStorage.removeItem(k);
+  setTimeout(() => location.reload(), 0); })()'
+TOKEN='JSON.parse(localStorage.getItem("forge-id-token")).token'
+
+start=$(date +%s) off_since="" refreshed=""
+while :; do
+  now=$(date +%s)
+  read -r host left < <("$WB" eval "$STATUS" 2>/dev/null || echo "? none")
+  [[ "$left" =~ ^-?[0-9]+$ ]] || left=none
+  if [ "$host" = "$FORGE_HOST" ]; then
+    off_since=""
+    if [ "$left" != none ] && [ "$left" -ge "$MIN_LEFT" ]; then
+      "$WB" eval "$TOKEN" || die "couldn't read the token from Forge's page"
+      exit 0
+    fi
+    # A token that has ended or ends too soon (MSAL hands back its cached one until 5 min before
+    # expiry): renew it once.
+    if [ -z "$refreshed" ] && [ "$left" != none ] && [ $((now - start)) -ge 5 ]; then
+      "$WB" eval "$REFRESH" >/dev/null 2>&1
+      refreshed=1
+    fi
+  else
+    off_since="${off_since:-$now}"
+    if [ $((now - off_since)) -ge "$SIGNED_OUT_GRACE" ]; then
+      die "Forge in the devbox's wb isn't signed in (it stayed on $host).
+Refresh the box's Microsoft session from the Mac with: wb sync devbox
+Then run the forge command again. This never signs in by itself."
+    fi
+  fi
+  [ $((now - start)) -ge "$WAIT" ] &&
+    die "Forge's page in wb had no token valid for ${MIN_LEFT}s after ${WAIT}s (last page: $host, seconds left: $left). Try again, or run: wb sync devbox (on the Mac)"
+  sleep 1
+done

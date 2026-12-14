@@ -36,6 +36,7 @@ check_installed() {
 check_configured() {
     supported_platform || return 0
     [[ -L "$HOME/.devbox.sh" && -L "$HOME/.gitconfig-devbox" && -L "$HOME/.config/jj/conf.d/devbox.toml" ]] \
+        && [[ -L "$HOME/.local/share/forge-wb-auth" ]] \
         && [[ "$(getent passwd "$(id -un)" | cut -d: -f7)" == "$(command -v zsh)" ]]
 }
 
@@ -101,6 +102,10 @@ configure() {
 
     # Plain `trino` connects as you, printing its sign-in link (no browser here).
     ln -sf "$SCRIPT_DIR/trino_config" "$HOME/.trino_config"
+
+    # forge (and pi's forge MCP) signs in through wb's Microsoft session: forge-wb-auth/README.md.
+    mkdir -p "$HOME/.local/share"
+    ln -sfn "$SCRIPT_DIR/forge-wb-auth" "$HOME/.local/share/forge-wb-auth"
 
     # Pi: pi/install linked AGENTS.md and the extensions; settings.json comes from
     # ~/beta/devbox's push-config.
