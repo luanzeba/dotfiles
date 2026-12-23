@@ -34,3 +34,9 @@ x86() { arch -arch x86_64 -e "PATH=$ORIGINAL_PATH" zsh }
 arm() { arch -arch arm64  -e "PATH=$ORIGINAL_PATH" zsh }
 
 alias icloud="$HOME/Library/Mobile\ Documents/com~apple~CloudDocs/"
+
+# The devbox's dev servers open in this Mac's browser through its portless in wildcard mode
+# (dotfiles devbox/devserver/README.md). The LaunchDaemon keeps its own copy in its plist, but
+# `portless service install` and `portless proxy start` read this, so a reinstall or a proxy
+# started from a shell (config-service's predev) stays in wildcard mode.
+export PORTLESS_WILDCARD=1

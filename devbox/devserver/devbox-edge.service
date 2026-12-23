@@ -1,0 +1,14 @@
+# The devbox's dev server edge (devbox/devserver/README.md): every portless route on the box,
+# by Host, on 127.0.0.1:7355, for the Mac's portless through one Rex forward.
+# devbox/install links and enables it with `systemctl --user enable --force` on this file.
+[Unit]
+Description=Devbox dev server edge (portless routes on 127.0.0.1:7355 for the Mac)
+
+[Service]
+# A user service doesn't read the shell's startup files; ~/.devbox.sh puts Nix's node on PATH.
+ExecStart=/bin/sh -c '. %h/.devbox.sh && exec %h/.local/bin/devserver edge'
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

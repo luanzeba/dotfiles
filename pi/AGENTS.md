@@ -48,3 +48,7 @@ rex window new -s "$REX_SESSION" "dev:name" -c /path --focus=false --json -- sh 
 
 - Save the returned `window_id`; poll the log or endpoint for readiness instead of fixed `sleep`s (`rex capture` shows only the screen).
 - When done, close your windows with `rex window close -s "$REX_SESSION" <window_id>` unless the user asks to keep them.
+
+### Showing a dev server to Luan (devbox)
+
+On the devbox, `devserver open [app | host | https URL]` opens a dev server in Luan's Mac browser at its usual `https://<worktree>.<app>.config.localhost` name, Kinde sign-in included, and waits until the page loads (`devserver --help`; dotfiles `devbox/devserver/README.md`). Don't set up per-port Rex forwards or Mac portless aliases for it. If it says the Mac isn't set up, give Luan `devserver mac-setup`'s commands.

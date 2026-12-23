@@ -37,6 +37,7 @@ check_configured() {
     supported_platform || return 0
     [[ -L "$HOME/.devbox.sh" && -L "$HOME/.gitconfig-devbox" && -L "$HOME/.config/jj/conf.d/devbox.toml" ]] \
         && [[ -L "$HOME/.local/share/forge-wb-auth" && -L "$HOME/.local/bin/devbox-logins" ]] \
+        && [[ -L "$HOME/.local/bin/devserver" ]] && systemctl --user -q is-enabled devbox-edge.service \
         && [[ "$(getent passwd "$(id -un)" | cut -d: -f7)" == "$(command -v zsh)" ]]
 }
 
@@ -109,6 +110,16 @@ configure() {
 
     # The AWS SSO and Tailscale SSH logins, approved by Luan from a Rex tab: logins/README.md.
     ln -sf "$SCRIPT_DIR/logins/devbox-logins" "$HOME/.local/bin/devbox-logins"
+
+    # The box's dev servers in the Mac's browser: the edge serves every portless route on
+    # 127.0.0.1:7355, and `devserver open` shows one on the Mac (devserver/README.md).
+    ln -sf "$SCRIPT_DIR/devserver/devserver" "$HOME/.local/bin/devserver"
+    # --force: replace a link to this unit in another checkout. daemon-reload: enable doesn't
+    # reload when the link is already in place, and dot pull may have changed the unit.
+    systemctl --user enable --force "$SCRIPT_DIR/devserver/devbox-edge.service" >/dev/null
+    systemctl --user daemon-reload
+    # Restart, so a re-run picks up a changed edge; HMR sockets reconnect by themselves.
+    systemctl --user restart devbox-edge.service
 
     # Pi: pi/install linked AGENTS.md and the extensions; settings.json comes from
     # ~/beta/devbox's push-config.

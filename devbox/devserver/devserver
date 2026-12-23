@@ -1,0 +1,283 @@
+#!/usr/bin/env bash
+# devserver: open the devbox's dev servers in the Mac's browser (devbox/devserver/README.md).
+#
+#   devserver open [TARGET]   open a dev server in the Mac's browser and wait until it loads
+#                             (--wait SECONDS, default 120; --no-wait)
+#   devserver url [TARGET]    print the https URL TARGET names, without opening it
+#   devserver ls [--json]     the dev servers the edge serves, by checkout
+#   devserver doctor [--mac [NAME...]]  check each link: edge, routes, Rex app, the forward, the
+#                             Mac's last check; --mac opens a check page on the Mac, which also
+#                             finds names the Mac answers itself (old aliases), NAMEs included
+#   devserver mac-setup       print the one-time Mac setup
+#   devserver edge            run the edge in the foreground (devbox-edge.service runs this)
+#
+# TARGET: nothing (the checkout you're in, its Ground), an app (ground, charge, ...), a host name
+# (ocpp-logs.ground or ocpp-logs.ground.config.localhost) or an https URL with a path.
+set -euo pipefail
+
+PORT="${DEVBOX_EDGE_PORT:-7355}"
+EDGE="http://127.0.0.1:$PORT"
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+
+die() { echo "devserver: $*" >&2; exit 1; }
+
+edge_up() { curl -fsS -m 2 "$EDGE/health" >/dev/null 2>&1; }
+
+# devbox-edge.service restarts the edge itself, so if it's down, say where to look.
+ensure_edge() {
+    edge_up || die "the edge isn't answering on $EDGE (systemctl --user status devbox-edge; journalctl --user -u devbox-edge)"
+}
+
+routes() { curl -fsS -m 5 "$EDGE/routes.json"; }
+
+# The Mac's Rex app: $DEVSERVER_REX_CLIENT, or the one connected Mac app.
+mac_client() {
+    if [[ -n "${DEVSERVER_REX_CLIENT:-}" ]]; then
+        echo "$DEVSERVER_REX_CLIENT"
+        return
+    fi
+    local ids
+    ids=$(rex client ls --json | jq -r '[.clients[] | select(.info.kind == "app" and .info.platform == "macos" and .connection_state == "connected")] | sort_by(.connected_at) | reverse | .[].client_id')
+    [[ -n "$ids" ]] || die "no Mac Rex app is connected to this box (rex client ls)"
+    if [[ $(wc -l <<<"$ids") -gt 1 ]]; then
+        echo "devserver: several Mac apps are connected; using the newest (set DEVSERVER_REX_CLIENT to choose)" >&2
+    fi
+    head -1 <<<"$ids"
+}
+
+# Print the https URL that TARGET names, from the live routes.
+resolve_target() {
+    local target="${1:-}" all wt path=/ host
+    all=$(routes)
+    wt=$(git rev-parse --show-toplevel 2>/dev/null || true)
+    if [[ -z "$target" ]]; then
+        [[ -n "$wt" ]] || die "not in a checkout: name a dev server (devserver ls)"
+        host=$(jq -r --arg wt "$wt" '[.[] | select(.worktree == $wt)] | (map(select(.hostname | test("(^|\\.)ground\\.config\\.localhost$"))) + .)[0].hostname // empty' <<<"$all")
+        [[ -n "$host" ]] || die "no dev server runs from $wt (start pnpm dev there, then devserver ls)"
+    elif [[ "$target" == https://* ]]; then
+        host="${target#https://}"
+        host="${host%%/*}"
+        [[ "$target" == "https://$host"/* ]] && path="/${target#https://"$host"/}"
+    elif [[ "$target" == *.* ]]; then
+        host=$(fqdn "$target")
+    else
+        # An app: in this checkout first, then the only one anywhere.
+        host=$(jq -r --arg wt "$wt" --arg app "$target" '
+            [.[] | select(.hostname | test("(^|\\.)" + $app + "\\.config\\.localhost$"))] as $m
+            | (([$m[] | select(.worktree == $wt)]) + (if ($m | length) == 1 then $m else [] end))[0].hostname // empty' <<<"$all")
+        [[ -n "$host" ]] || die "no single $target dev server in this checkout or on the box (devserver ls)"
+    fi
+    jq -e --arg h "$host" 'any(.[]; .hostname == $h)' <<<"$all" >/dev/null ||
+        die "$host isn't a dev server on the box (devserver ls)"
+    echo "https://$host$path"
+}
+
+urlencode() { jq -rn --arg s "$1" '$s | @uri'; }
+
+# A dev server's full host name: ocpp-logs.ground and ocpp-logs.ground.config both mean
+# ocpp-logs.ground.config.localhost.
+fqdn() {
+    case "$1" in
+        *.localhost) echo "$1" ;;
+        *.config) echo "$1.localhost" ;;
+        *) echo "$1.config.localhost" ;;
+    esac
+}
+
+cmd_open() {
+    local target="" wait=120
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --no-wait) wait=0 ;;
+            --wait) wait="$2"; shift ;;
+            -*) die "unknown option $1" ;;
+            *) target="$1" ;;
+        esac
+        shift
+    done
+    ensure_edge
+    local url id client page
+    url=$(resolve_target "$target")
+    id="$(date +%s)-$RANDOM"
+    # A localhost link from the box: Rex.app forwards the Mac's localhost:$PORT to the box's
+    # (if it doesn't already) and opens the page there, which checks the Mac's half and then
+    # goes to the dev server.
+    page="http://localhost:$PORT/open?to=$(urlencode "$url")&id=$id"
+    local why="no Mac Rex app is connected"
+    if ! client=$(mac_client) || ! why=$(rex -C "$client" "do" client.url.open url="$page" 2>&1 >/dev/null); then
+        # Remote Control off, or no Mac app: a link Luan clicks in a Rex terminal does the same.
+        echo "Rex.app didn't open it ($why). Open this on the Mac, for example by clicking it in a Rex terminal:" >&2
+        echo "  $page" >&2
+        echo "  (then $url)" >&2
+        return 4
+    fi
+    echo "Opening $url in the Mac's browser"
+    [[ "$wait" -gt 0 ]] || return 0
+
+    # The page reports each change: "cert" (waiting for the Mac's portless to sign a new name),
+    # "stuck" (still no certificate after 90 s), "other" (the Mac answers the name itself),
+    # "chain" (the Mac isn't set up), "port", or ok.
+    local deadline=$((SECONDS + wait)) last reason seen=""
+    while ((SECONDS < deadline)); do
+        last=$(curl -fsS -m 2 "$EDGE/reports?id=$id" 2>/dev/null | jq -c '.[-1] // empty' || true)
+        if [[ -n "$last" ]]; then
+            if jq -e '.ok == true' <<<"$last" >/dev/null; then
+                echo "Loaded: the Mac's browser reached $url through the edge."
+                if jq -e '(.shadowed // []) | length > 0' <<<"$last" >/dev/null; then
+                    echo "But the Mac's portless answers these APIs itself, so the app's calls to them don't reach the box: $(jq -r '.shadowed | join(" ")' <<<"$last") (devserver doctor --mac)" >&2
+                fi
+                return 0
+            fi
+            reason=$(jq -r '.reason // ""' <<<"$last")
+            if [[ "$reason" != "$seen" ]]; then
+                seen="$reason"
+                case "$reason" in
+                    port) echo "Rex.app forwarded the page on port $(jq -r .port <<<"$last"), not $PORT: free $PORT on the Mac, then run this again." >&2; return 2 ;;
+                    cert) echo "Waiting for the Mac's portless to sign a certificate for the new name (up to 15 s each)..." ;;
+                    stuck) echo "The Mac's portless still has no certificate for it. Check: devserver doctor --mac" >&2 ;;
+                    other) echo "The Mac's portless answers this name itself: an older alias, a dev server running on the Mac, or no wildcard mode." >&2
+                           echo "devserver doctor --mac says which; the page goes on by itself once it's fixed." >&2 ;;
+                    *) echo "The Mac's browser opened the page but can't reach the dev server through its portless yet." >&2
+                       echo "It needs the one-time Mac setup (devserver mac-setup, or devserver doctor --mac for which part); the page goes on by itself once it's done." >&2 ;;
+                esac
+            fi
+        fi
+        sleep 1
+    done
+    case "$seen" in
+        chain|other|stuck) echo "Not loaded after ${wait}s (the page keeps trying)." >&2; return 2 ;;
+        cert) echo "Still waiting for a certificate after ${wait}s. Check: devserver doctor --mac" >&2; return 2 ;;
+    esac
+    echo "No word from the Mac's browser after ${wait}s. Check: devserver doctor" >&2
+    return 3
+}
+
+cmd_ls() {
+    ensure_edge
+    if [[ "${1:-}" == "--json" ]]; then routes; return; fi
+    routes | jq -r --arg home "$HOME" '
+        group_by(.worktree) | .[] |
+        "\((.[0].worktree // "(alias)") | sub("^" + $home; "~"))\n" + (map("  \(.url)  :\(.port)") | join("\n"))'
+}
+
+# config-service's apps. Older hand-made aliases on the Mac used their names.
+APPS=(ground charge entity support support-api portal parts parts-api maintenance maintenance-api analytics)
+
+# Open /diag in the Mac's browser and explain what its probes found. NAMES: host names to check
+# besides every app's plain name and the box's live routes, such as old prefixed aliases.
+cmd_mac_check() {
+    ensure_edge
+    local id client r names app
+    # Only *.config.localhost names: the alias covers nothing else.
+    names=$(
+        for app in "${APPS[@]}" "$@"; do fqdn "$app"; done
+        routes | jq -r '.[].hostname'
+    )
+    names=$(grep '\.config\.localhost$' <<<"$names" | sort -u | paste -sd, -)
+    id="diag-$(date +%s)-$RANDOM"
+    client=$(mac_client)
+    rex -C "$client" "do" client.url.open url="http://localhost:$PORT/diag?id=$id&names=$names" >/dev/null
+    local count
+    count=$(tr ',' '\n' <<<"$names" | wc -l)
+    echo "Checking $((count + 2)) names from the Mac's browser (a tab opens there)..."
+    # A probe that gets no certificate retries twice, 16 s apart.
+    local deadline=$((SECONDS + 60 + 35 * count))
+    while ((SECONDS < deadline)); do
+        r=$(curl -fsS -m 2 "$EDGE/reports?id=$id" 2>/dev/null | jq -c '.[-1] // empty' || true)
+        [[ -n "$r" ]] && break
+        sleep 2
+    done
+    if [[ -z "$r" ]]; then
+        echo "FAIL  the check page didn't report back: is the Rex forward up (rex forward ls)?"
+        return 1
+    fi
+    if [[ "$(jq -r '.reason // ""' <<<"$r")" == port ]]; then
+        echo "FAIL  Rex.app forwarded the page on another port than $PORT: free $PORT on the Mac"
+        return 1
+    fi
+    local alias wildcard remove pending
+    alias=$(jq -r '.results[] | select(.kind == "alias") | .status' <<<"$r")
+    wildcard=$(jq -r '.results[] | select(.kind == "wildcard") | .status' <<<"$r")
+    # A name under another stale one (ocpp-logs.ground… under ground…) follows its parent, so
+    # only the topmost need removing.
+    remove=$(jq -r '[.results[] | select(.kind == "name" and .status == "other") | .host] as $s
+        | $s[] | select(. as $h | any($s[]; . as $p | $h | endswith("." + $p)) | not)
+        | "pnpm exec portless alias --remove \(rtrimstr(".localhost"))"' <<<"$r")
+    pending=$(jq -r '.results[] | select(.kind == "name" and .status == "none") | .host' <<<"$r")
+    if [[ $alias == none ]]; then
+        echo "FAIL  nothing on the Mac answers https://config.localhost with a trusted certificate: is its portless running on 443?"
+        return 1
+    elif [[ $alias == other ]]; then
+        echo "FAIL  the Mac's portless doesn't send config.localhost here. On the Mac: pnpm exec portless alias config $PORT"
+        return 1
+    elif [[ $wildcard != ok ]]; then
+        echo "FAIL  the Mac's portless isn't in wildcard mode. On the Mac: pnpm exec portless service install --wildcard"
+        return 1
+    fi
+    echo "ok    alias and wildcard mode: the Mac's portless sends names it doesn't serve to the devbox"
+    if [[ -n "$pending" ]]; then
+        echo "info  no certificate yet for: $(paste -sd' ' - <<<"$pending") (the Mac's portless signs one new name every 15 s; it isn't a fault)"
+    fi
+    if [[ -z "$remove" ]]; then
+        echo "ok    no other route on the Mac shadows the names checked"
+        return 0
+    fi
+    echo "FAIL  the Mac's portless answers these itself (an old alias, or a dev server running on the Mac):"
+    echo "      remove the aliases on the Mac, one line each, then run this again. A name that is a"
+    echo "      dev server running on the Mac says \"No alias found\": stop that dev server instead."
+    echo
+    echo "$remove"
+    return 1
+}
+
+cmd_doctor() {
+    local ok=1 client fwd last
+    if edge_up; then
+        echo "ok    edge answers on $EDGE, with $(routes | jq length) dev server routes"
+    else
+        echo "FAIL  edge isn't answering on $EDGE"; ok=0
+    fi
+    if client=$(mac_client 2>/dev/null); then
+        echo "ok    Mac Rex app: $client"
+    else
+        echo "FAIL  no Mac Rex app is connected"; ok=0
+    fi
+    fwd=$(rex forward ls --json | jq -r --arg l "127.0.0.1:$PORT" '[.forwards[] | select(.listen == $l and .direction == "local")][0] // empty | "\(.state) \(.client_label // .client)"')
+    if [[ "$fwd" == active* ]]; then
+        echo "ok    Rex forward: the Mac's 127.0.0.1:$PORT -> here ($fwd)"
+    elif [[ -n "$fwd" ]]; then
+        echo "warn  Rex forward is $fwd; the next devserver open sets it up again"
+    else
+        echo "warn  no Rex forward from the Mac yet; devserver open sets it up"
+    fi
+    # The newest report from an /open page in the Mac's browser (doctor --mac judges /diag's).
+    last=$(curl -fsS -m 2 "$EDGE/reports" 2>/dev/null | jq -c '[.[] | select(.page == "open")][-1] // empty' || true)
+    if [[ -z "$last" ]]; then
+        echo "info  the Mac's browser hasn't opened a dev server since the edge started"
+    elif jq -e '.ok == true' <<<"$last" >/dev/null; then
+        echo "ok    the Mac's browser reached $(jq -r .host <<<"$last") at $(jq -r .at <<<"$last")"
+    elif jq -e '.reason == "cert"' <<<"$last" >/dev/null; then
+        echo "info  the Mac's browser was waiting for a certificate for $(jq -r .host <<<"$last") at $(jq -r .at <<<"$last")"
+    else
+        echo "FAIL  the Mac's browser couldn't reach $(jq -r .host <<<"$last") at $(jq -r .at <<<"$last") ($(jq -r .reason <<<"$last")): devserver doctor --mac"; ok=0
+    fi
+    [[ $ok == 1 ]]
+}
+
+cmd_mac_setup() {
+    ensure_edge
+    echo "One-time setup, in a terminal on the Mac:"
+    echo
+    curl -fsS -m 5 "$EDGE/mac-setup.txt"
+}
+
+case "${1:-}" in
+    open) shift; cmd_open "$@" ;;
+    url) shift; ensure_edge; resolve_target "${1:-}" ;;
+    ls) shift; cmd_ls "$@" ;;
+    doctor) if [[ "${2:-}" == "--mac" ]]; then cmd_doctor || true; cmd_mac_check "${@:3}"; else cmd_doctor; fi ;;
+    mac-setup) cmd_mac_setup ;;
+    edge) exec node "$SCRIPT_DIR/edge.mjs" ;;
+    ""|-h|--help|help) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+    *) die "unknown command $1 (devserver --help)" ;;
+esac
