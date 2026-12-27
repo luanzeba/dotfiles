@@ -175,6 +175,7 @@ export default function (pi: ExtensionAPI) {
 
     try {
       process.chdir(restart.cwd);
+      if (!process.execve) throw new Error("this Node has no process.execve");
       const { file, args } = buildRestartExec(restart.sessionFile);
       process.execve(file, args, sanitizeEnv(process.env));
     } catch (error) {
