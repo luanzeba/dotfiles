@@ -42,7 +42,11 @@ install() {
 # Restarts the server.
 install_server() {
     is_arch || { echo "rex/install server is for Arch"; return 1; }
-    rex server install -- --tailscale --tailscale-allow-tailnet-members
+    rex server install
+    local drop_in="$HOME/.config/systemd/user/rex.service.d"
+    mkdir -p "$drop_in"
+    ln -sf "$SCRIPT_DIR/server.conf" "$drop_in/dotfiles.conf"
+    systemctl --user daemon-reload
     # rex.socket alone waits for a local connection, so after a reboot the tailnet would find no
     # server.
     systemctl --user enable rex.service
