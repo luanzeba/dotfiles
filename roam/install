@@ -11,7 +11,7 @@ source "$SCRIPT_DIR/../lib/common.sh"
 PLUGIN_DIR="$HOME/projects/roam-claude-code"
 CONFIG_DIR="$HOME/.config/pi"
 UNIT="$HOME/.config/systemd/user/pi-roam.service"
-# Port 443 of the machine's tailnet name may already serve something else.
+# Port 443 of the machine's tailnet name may already serve something else. pi-roam.service names it too.
 HTTPS_PORT=8443
 
 check_installed() {
