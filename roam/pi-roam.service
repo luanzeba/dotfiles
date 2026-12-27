@@ -9,10 +9,13 @@ Type=oneshot
 RemainAfterExit=yes
 # Agents' shells, and the Claude Code plugin's `claude`, get this PATH.
 Environment=PATH=%h/.local/bin:%h/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin
-ExecStart=/bin/sh -c 'exec pi-roam --public-host "$(tailscale status --json | jq -r ".Self.DNSName | rtrimstr(\".\")")"'
+ExecStart=/bin/sh -c 'host=$$(tailscale status --json | jq -er .CertDomains[0]) && exec pi-roam --public-host "$$host"'
 ExecStop=%h/.local/bin/pi-roam stop
 # It prints a sign-in link, which doesn't belong in the journal.
 StandardOutput=null
+# At boot Tailscale may not be up yet.
+Restart=on-failure
+RestartSec=5
 
 [Install]
 WantedBy=default.target

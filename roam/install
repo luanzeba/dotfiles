@@ -43,7 +43,7 @@ configure() {
 
     # Reachable from the tailnet only; Roam itself listens on 127.0.0.1.
     tailscale serve --bg --https="$HTTPS_PORT" http://127.0.0.1:8799 >/dev/null
-    echo "Pi Roam: https://$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")'):$HTTPS_PORT"
+    echo "Pi Roam: https://$(tailscale status --json | jq -r '.CertDomains[0]'):$HTTPS_PORT"
     echo "First sign-in from a browser: pi-roam login --link"
 }
 
