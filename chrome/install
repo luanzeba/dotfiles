@@ -69,8 +69,8 @@ check_configured() {
     return 0
 }
 
-# Our tools (wb, the web-browser skill) run `google-chrome`, the name Google's own .deb
-# installs. The Arch and Nix packages only have `google-chrome-stable`, so link it.
+# Our tools (wb, the web-browser skill) run `google-chrome`, which Google's .deb and the Nix
+# package provide. The Arch package only has `google-chrome-stable`, so link it.
 configure_command() {
     local stable
     command -v google-chrome &>/dev/null && return 0
