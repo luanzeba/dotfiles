@@ -1,0 +1,18 @@
+# Starts Pi Roam at boot; linked by roam/install. Its own supervisor restarts it after a crash,
+# and `pi-roam restart` and `stop` work as usual.
+[Unit]
+Description=Pi Roam
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Agents' shells, and the Claude Code plugin's `claude`, get this PATH.
+Environment=PATH=%h/.local/bin:%h/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin
+ExecStart=/bin/sh -c 'exec pi-roam --public-host "$(tailscale status --json | jq -r ".Self.DNSName | rtrimstr(\".\")")"'
+ExecStop=%h/.local/bin/pi-roam stop
+# It prints a sign-in link, which doesn't belong in the journal.
+StandardOutput=null
+
+[Install]
+WantedBy=default.target

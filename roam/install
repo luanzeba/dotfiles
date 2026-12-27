@@ -1,0 +1,54 @@
+#!/bin/bash
+set -e
+
+# Pi Roam, on the machine that hosts it (opt-in: `dot install roam`). It runs on Claude Code's
+# subscription through our plugin; don't sign it in to a model provider.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/../lib/common.sh"
+
+PLUGIN_DIR="$HOME/projects/roam-claude-code"
+CONFIG_DIR="$HOME/.config/pi"
+UNIT="$HOME/.config/systemd/user/pi-roam.service"
+# Port 443 of the machine's tailnet name may already serve something else.
+HTTPS_PORT=8443
+
+check_installed() {
+    command -v pi-roam &>/dev/null
+}
+
+check_configured() {
+    [[ -L "$CONFIG_DIR/AGENTS.md" && -L "$CONFIG_DIR/skills" && -L "$UNIT" ]] &&
+        systemctl --user is-enabled --quiet pi-roam.service && pi-roam status &>/dev/null
+}
+
+install() {
+    is_arch || { echo "roam/install is for Arch"; return 1; }
+    command -v pi-roam &>/dev/null || curl -fsSL https://pi.dev/roam/install.sh | sh
+    [[ -d "$PLUGIN_DIR" ]] || gh repo clone luanzeba/roam-claude-code "$PLUGIN_DIR"
+}
+
+configure() {
+    # Roam reads these for every session, wherever it works on this machine.
+    mkdir -p "$CONFIG_DIR" "$(dirname "$UNIT")"
+    ln -sfn "$(dotfiles_dir)/pi/AGENTS.md" "$CONFIG_DIR/AGENTS.md"
+    ln -sfn "$HOME/.pi/agent/skills" "$CONFIG_DIR/skills"
+
+    ln -sf "$SCRIPT_DIR/pi-roam.service" "$UNIT"
+    systemctl --user daemon-reload
+    systemctl --user enable --now pi-roam.service
+    pi-roam plugin list --json | grep -q 'luanv.claude-code' ||
+        pi-roam plugin install "$PLUGIN_DIR" --yes
+
+    # Reachable from the tailnet only; Roam itself listens on 127.0.0.1.
+    tailscale serve --bg --https="$HTTPS_PORT" http://127.0.0.1:8799 >/dev/null
+    echo "Pi Roam: https://$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")'):$HTTPS_PORT"
+    echo "First sign-in from a browser: pi-roam login --link"
+}
+
+# Main (only run when executed directly, not when sourced)
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    install
+    configure
+fi
