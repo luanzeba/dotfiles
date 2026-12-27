@@ -18,6 +18,7 @@ HOTKEY_EXTENSION_DIR="$HOME/.local/share/chrome-extensions/chromium-hotkey-exten
 NIX_CHROME_DESKTOP_ENTRY="$HOME/.nix-profile/share/applications/google-chrome.desktop"
 LOCAL_APPLICATIONS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 LOCAL_CHROME_DESKTOP_ENTRY="$LOCAL_APPLICATIONS_DIR/google-chrome.desktop"
+LOCAL_CHROME_BIN="$HOME/.local/bin/google-chrome"
 
 chrome_app_path() {
     local app_path
@@ -47,6 +48,7 @@ check_installed() {
 
 check_configured() {
     if ! is_macos; then
+        command -v google-chrome &>/dev/null || return 1
         [[ ! -f "$NIX_CHROME_DESKTOP_ENTRY" || -f "$LOCAL_CHROME_DESKTOP_ENTRY" ]]
         return
     fi
@@ -65,6 +67,21 @@ check_configured() {
     [[ -f "$HOTKEY_EXTENSION_DIR/manifest.json" ]] || return 1
 
     return 0
+}
+
+# Our tools (wb, the web-browser skill) run `google-chrome`, the name Google's own .deb
+# installs. The Arch and Nix packages only have `google-chrome-stable`, so link it.
+configure_command() {
+    local stable
+    command -v google-chrome &>/dev/null && return 0
+    stable="$(command -v google-chrome-stable)" || {
+        echo "google-chrome-stable not found; can't link google-chrome" >&2
+        return 1
+    }
+
+    mkdir -p "$(dirname "$LOCAL_CHROME_BIN")"
+    ln -sfn "$stable" "$LOCAL_CHROME_BIN"
+    echo "Linked: $LOCAL_CHROME_BIN -> $stable"
 }
 
 configure_desktop_entry() {
@@ -226,6 +243,7 @@ install() {
 
 configure() {
     if ! is_macos; then
+        configure_command
         configure_desktop_entry
         echo "Enable Portuguese (Brazil) spell check: chrome://settings/languages"
         return 0
@@ -239,6 +257,7 @@ configure() {
 
 apply() {
     if ! is_macos; then
+        configure_command
         configure_desktop_entry
         return 0
     fi
