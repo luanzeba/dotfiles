@@ -1,7 +1,8 @@
 #!/bin/sh
 # agent: open the main agent, which is pi started in the state repo (~/beta/luan-agent-state, or
 # $PI_AGENT_STATE_DIR; see pi/extensions/agent-state). It resumes the latest main-agent session;
-# `agent --new` starts a fresh one. Other arguments go to pi.
+# `agent --new` starts a fresh one. Other arguments go to pi. $PI_AGENT_MODEL, if set, picks the model
+# (provider/id:thinking) instead of pi's default; a machine sets both variables in its own ~/.zshenv.
 dir="${PI_AGENT_STATE_DIR:-$HOME/beta/luan-agent-state}"
 # The work models' key, for an agent started outside an interactive shell (`rex new … -- agent`).
 # shellcheck disable=SC1091
@@ -9,6 +10,7 @@ dir="${PI_AGENT_STATE_DIR:-$HOME/beta/luan-agent-state}"
 cd "$dir" 2>/dev/null || { echo "agent: no state repo at $dir (clone luan-agent-state there)" >&2; exit 1; }
 if [ "${1:-}" = "--new" ]; then
 	shift
-	exec pi "$@"
+else
+	set -- --continue "$@"
 fi
-exec pi --continue "$@"
+exec pi ${PI_AGENT_MODEL:+--model "$PI_AGENT_MODEL"} "$@"
