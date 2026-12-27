@@ -3,7 +3,7 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
-source "$SCRIPT_DIR/../lib/common.sh"
+source "$SCRIPT_DIR/../lib/nix.sh"
 LOCAL_BIN="$HOME/.local/bin"
 PI_EXTENSIONS="$HOME/.pi/agent/extensions"
 # zsh/.zshrc sources this when it exists; it reopens panes after rex-restart.
@@ -51,6 +51,11 @@ install_server() {
     # server.
     systemctl --user enable rex.service
     systemctl --user restart rex.service
+
+    # Rex has no Linux app. Our fork of rex-attach is a terminal client for the server on its own
+    # machine, so other Linux machines run it over ssh: ssh -t <host> .nix-profile/bin/rex-attach
+    ensure_nix
+    nix_installed rex-attach || _nix profile add github:luanzeba/rex-attach
 }
 
 # Drop links into $1 that point below $2 at files that no longer exist.
