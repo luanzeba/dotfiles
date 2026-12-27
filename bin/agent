@@ -3,6 +3,20 @@
 # $PI_AGENT_STATE_DIR; see pi/extensions/agent-state). It resumes the latest main-agent session;
 # `agent --new` starts a fresh one. Other arguments go to pi. $PI_AGENT_MODEL, if set, picks the model
 # (provider/id:thinking) instead of pi's default; a machine sets both variables in its own ~/.zshenv.
+#
+# With $PI_AGENT_HOST set (also in ~/.zshenv), `agent` opens the main agent running in Rex on that
+# machine instead, starting it if needed. Ctrl-B d detaches. Inside Rex it starts pi as above, which is
+# how that session runs it.
+if [ -n "${PI_AGENT_HOST:-}" ] && [ -z "${REX_BLOCK:-}" ]; then
+	[ $# -eq 0 ] || { echo "agent: opens the one on $PI_AGENT_HOST and takes no arguments; use /new in it for a fresh session" >&2; exit 1; }
+	# shellcheck disable=SC2016
+	open='PATH=$HOME/.local/bin:$HOME/.nix-profile/bin:$PATH
+		rex ls | grep -q "^main-agent " || rex new main-agent -- agent >/dev/null || exit
+		block=$(rex block ls -s main-agent | awk "NR == 2 { print \$2 }")
+		exec rex-attach --session main-agent --block "$block"'
+	[ "$PI_AGENT_HOST" = "$(uname -n)" ] && exec sh -c "$open"
+	exec ssh -t "$PI_AGENT_HOST" "$open"
+fi
 dir="${PI_AGENT_STATE_DIR:-$HOME/beta/luan-agent-state}"
 # The work models' key, for an agent started outside an interactive shell (`rex new … -- agent`).
 # shellcheck disable=SC1091

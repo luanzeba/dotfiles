@@ -1,0 +1,8 @@
+#!/bin/sh
+# roam-login: sign a browser in to Pi Roam on mo. Shows a link and its QR code, for a phone's camera.
+# Each works once, for 10 minutes; run it again for the next browser.
+set -eu
+url=https://mo.tail534aa7.ts.net:8443
+path=$(ssh mo .local/bin/pi-roam login --link | grep -o '/_pi-roam/sign-in/[^ ]*')
+printf '%s\n' "$url$path" | qrencode -t ansiutf8
+printf '%s\n' "$url$path"
