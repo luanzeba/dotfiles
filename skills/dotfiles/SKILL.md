@@ -44,7 +44,8 @@ See [references/tool-template.md](references/tool-template.md) for the install s
 | Node | `node/` | N/A | Yes (Nix flake: node + TypeScript tools) |
 | Hunk | `hunk/` | `~/.config/hunk/config.toml`, git aliases (`hdiff`, `hshow`) | Yes |
 | Bin | `bin/` | `~/.local/bin` | Yes (custom scripts) |
-| Rex | `rex/` | `~/.local/bin/rex-restart`, `~/.pi/agent/extensions/rex-restart.ts`, `~/.local/share/rex-restart/rex-restart.zsh` (sourced by `.zshrc`) | Yes (Rex scripts and their pi extension; Rex itself comes with the Rex app) |
+| Rex | `rex/` | `~/.local/bin/rex-restart`, `~/.pi/agent/extensions/rex-restart.ts`, `~/.local/share/rex-restart/rex-restart.zsh` (sourced by `.zshrc`) | Yes (Rex scripts and their pi extension; Rex itself comes with the Rex app on macOS, and from here on Arch). `rex/install server` sets up the boot-time server and `rex-attach` on the machine that hosts sessions (`mo`) |
+| Roam | `roam/` | `~/.config/pi/{AGENTS.md,skills}`, `pi-roam.service` | Yes (Pi Roam with the Claude Code plugin, on the machine that hosts it; opt-in: `dot install roam`) |
 | jj | `jj/` | N/A | Yes (Nix flake: Jujutsu VCS) |
 | gh | `gh/` | `~/.config/gh-not`, `gh-not-sync` job | Yes (binary from Nix + extensions/config) |
 | Jobs | `jobs/` | launchd agents / systemd user timers generated from `jobs/jobs.json`; state in `~/.local/state/jobs` | Yes (`dot jobs`; see `jobs/README.md`) |
