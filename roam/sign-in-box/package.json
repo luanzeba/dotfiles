@@ -1,0 +1,9 @@
+{
+	"name": "luanv-sign-in-box",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Paste a sign-in link on the signed-out page. A home-screen app needs it: it keeps its own sign-in and has no address bar to open a link in.",
+	"license": "MIT",
+	"type": "module",
+	"peerDependencies": { "@earendil-works/pi-roam": "^1.12.0" }
+}
