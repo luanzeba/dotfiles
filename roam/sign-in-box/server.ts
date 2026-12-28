@@ -9,7 +9,7 @@ import { PageHeadScripts } from "@earendil-works/pi-roam/v1/server";
 const SCRIPT = `(() => {
 	const show = () => {
 		const form = document.createElement("form");
-		form.style.cssText = "position:fixed;left:50%;bottom:max(24px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(420px,calc(100vw - 32px));display:flex;flex-direction:column;gap:8px;font:16px system-ui";
+		form.style.cssText = "position:fixed;left:50%;top:220px;transform:translateX(-50%);width:min(420px,calc(100vw - 32px));display:flex;flex-direction:column;gap:8px;font:16px system-ui";
 		const input = document.createElement("input");
 		input.placeholder = "Paste a sign-in link";
 		input.setAttribute("aria-label", "Sign-in link");
