@@ -1,0 +1,9 @@
+{
+	"name": "luanv-start-in-main-chat",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Open the installed app (a phone's home screen) in the main agent's chat instead of Home. Browser tabs still open Home.",
+	"license": "MIT",
+	"type": "module",
+	"peerDependencies": { "@earendil-works/pi-roam": "^1.12.0" }
+}

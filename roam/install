@@ -42,6 +42,8 @@ configure() {
         pi-roam plugin install "$PLUGIN_DIR" --yes
     pi-roam plugin list --json | grep -q 'luanv.sign-in-box' ||
         pi-roam plugin install "$SCRIPT_DIR/sign-in-box" --yes
+    pi-roam plugin list --json | grep -q 'luanv.start-in-main-chat' ||
+        pi-roam plugin install "$SCRIPT_DIR/start-in-main-chat" --yes
 
     # Reachable from the tailnet only; Roam itself listens on 127.0.0.1.
     tailscale serve --bg --https="$HTTPS_PORT" http://127.0.0.1:8799 >/dev/null

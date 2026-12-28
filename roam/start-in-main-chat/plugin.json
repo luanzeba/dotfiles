@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "luanv.start-in-main-chat",
+	"version": "0.1.0",
+	"title": "Start in main chat",
+	"description": "Open the installed app (a phone's home screen) in the main agent's chat instead of Home. Browser tabs still open Home.",
+	"icon": "home"
+}
