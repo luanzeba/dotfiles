@@ -9,6 +9,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/common.sh"
 
 PLUGIN_DIR="$HOME/projects/roam-claude-code"
+TASKS_DIR="$HOME/projects/roam-tasks"
 CONFIG_DIR="$HOME/.config/pi"
 UNIT="$HOME/.config/systemd/user/pi-roam.service"
 # Port 443 of the machine's tailnet name may already serve something else. pi-roam.service names it too.
@@ -27,6 +28,7 @@ install() {
     is_arch || { echo "roam/install is for Arch"; return 1; }
     command -v pi-roam &>/dev/null || curl -fsSL https://pi.dev/roam/install.sh | sh
     [[ -d "$PLUGIN_DIR" ]] || gh repo clone luanzeba/roam-claude-code "$PLUGIN_DIR"
+    [[ -d "$TASKS_DIR" ]] || gh repo clone luanzeba/roam-tasks "$TASKS_DIR"
 }
 
 configure() {
@@ -44,6 +46,8 @@ configure() {
         pi-roam plugin install "$SCRIPT_DIR/sign-in-box" --yes
     pi-roam plugin list --json | grep -q 'luanv.start-in-main-chat' ||
         pi-roam plugin install "$SCRIPT_DIR/start-in-main-chat" --yes
+    pi-roam plugin list --json | grep -q 'luanv.tasks' ||
+        pi-roam plugin install "$TASKS_DIR" --yes
 
     # Reachable from the tailnet only; Roam itself listens on 127.0.0.1.
     tailscale serve --bg --https="$HTTPS_PORT" http://127.0.0.1:8799 >/dev/null
