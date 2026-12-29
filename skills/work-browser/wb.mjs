@@ -867,6 +867,26 @@ function jpegSize(jpeg) {
 
 // ── Signing in ──────────────────────────────────────────────────────────────
 
+// What `wb signin` opens with no URLs: the sign-ins agents need. Microsoft's
+// comes first, so the others reuse it (Kinde's Entra ID button, GitLab's Azure).
+const SIGNIN_URLS = [
+  // BETA OS, which sends you to Microsoft's sign-in. From the Microsoft cookies
+  // `wb sync` copies, BETA OS (Core API), Forge and Microsoft 365 sign in on their own.
+  "https://os.beta.team/",
+  // Ground, on prod Kinde (auth.beta.team), which signs in Operate's other apps too.
+  "https://ground.beta.team/",
+  // Dev and staging Kinde (stg.auth.beta.team), which local dev servers use too.
+  "https://dev.ground.beta.team/",
+  // GitLab's usual sign-in goes straight to Microsoft and only sets a session
+  // cookie, which Chrome drops when this window quits, so there's nothing to
+  // keep or sync. With auto_sign_in=false it offers "Remember me", for a
+  // two-week cookie. Already signed in, it just redirects to GitLab.
+  "https://gitlab.beta.team/users/sign_in?auto_sign_in=false",
+  "https://linear.app/login",
+  // AMPECO's admin. Its "Remember me" signs a lapsed session back in (see KEEPALIVE).
+  "https://cp.watts.beta.team/admin",
+];
+
 commands.signin = async (urls) => {
   if (process.platform !== "darwin" && !process.env.DISPLAY)
     fail("signing in needs a screen: run `wb signin` on your Mac, which copies the sessions to the hosts in its sync-hosts file (or `wb sync <this host>` there)");
@@ -876,20 +896,23 @@ commands.signin = async (urls) => {
   fs.mkdirSync(STATE, { recursive: true });
   fs.writeFileSync(SIGNIN, JSON.stringify({ wb: process.pid }));
   const stopped = await stopHost();
-  // GitLab's usual sign-in goes straight to Microsoft and only sets a session
-  // cookie, which Chrome drops when this window quits, so there's nothing to
-  // keep or sync. With auto_sign_in=false it offers "Remember me", for a
-  // two-week cookie. Already signed in, it just redirects to GitLab.
-  const start = urls.length ? urls : ["https://ground.beta.team/", "https://gitlab.beta.team/users/sign_in?auto_sign_in=false"];
+  const start = urls.length ? urls : [...SIGNIN_URLS];
   const has1Password = fs.existsSync(path.join(PROFILE, "Default/Extensions", ONEPASSWORD));
   if (!has1Password) start.push(`https://chromewebstore.google.com/detail/${ONEPASSWORD}`);
   // A normal window on the same profile, with extensions on and no debugging
   // port, so no agent can drive it while 1Password is unlocked in it.
   const chrome = spawn(CHROME, [`--user-data-dir=${PROFILE}`, ...COMMON_FLAGS, ...start], { stdio: "ignore" });
   fs.writeFileSync(SIGNIN, JSON.stringify({ wb: process.pid, chrome: chrome.pid }));
+  const steps = urls.length
+    ? "Sign in, then quit this Chrome (⌘Q)."
+    : `In the first tab (BETA OS), sign in to Microsoft. If it asks "Stay signed in?", say Yes, or that sign-in ends when this Chrome quits.
+The other tabs reuse it, and any that's already signed in just shows the app:
+- Ground and dev Ground: click "Continue with Microsoft Entra ID".
+- GitLab: tick "Remember me" before clicking Azure, or its session ends when this Chrome quits.
+- Linear, then AMPECO's admin (tick "Remember me").
+Then quit this Chrome (⌘Q).`;
   console.log(`A Chrome window opened on the agents' profile${stopped ? " (agents' tabs were closed)" : ""}.
-${has1Password ? "" : "First add 1Password from the Chrome Web Store tab and sign in to it.\n"}Sign in to what agents need (Ground, GitLab, Linear, AMPECO, …), then quit this Chrome (⌘Q).
-On GitLab, tick "Remember me" before clicking Azure, or its session ends when this Chrome quits.`);
+${has1Password ? "" : "First add 1Password from the Chrome Web Store tab and sign in to it.\n"}${steps}`);
   await new Promise((r) => chrome.on("exit", r));
   fs.rmSync(SIGNIN, { force: true });
   await ensureHost();
@@ -1247,6 +1270,7 @@ const HELP = `wb: a headless Google Chrome for agents, signed in once. Each agen
   wb status | wb start | wb stop
   wb keepalive                    use Ground and AMPECO's admin, read-only, so their sign-ins don't end
   wb signin [url…]                sign in, in a normal Chrome window on the agents' profile
+                                  (by default, every sign-in agents need, Microsoft's first)
   wb sync [ssh host…]             copy BETA app and Linear sessions to other machines' wb
                                   (by default, and after each wb signin: the hosts in ${SYNC_HOSTS})
   wb pull <ssh host>              take Ground and AMPECO's sign-ins from the machine that keeps them alive`;

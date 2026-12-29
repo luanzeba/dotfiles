@@ -36,7 +36,7 @@ Refs (`@N`) change with every `wb snapshot`; take a new one after the page chang
 
 ## Signed out?
 
-If a page lands on `login.microsoftonline.com`, a BETA/Kinde sign-in page, or an app's login form: on the Mac, run `wb pull devbox` and retry once, since the devbox may have just refreshed the sign-in. If it's still signed out, stop and tell the user. They sign in with `wb signin` on the Mac, which then copies the sessions to the ssh hosts listed in `~/.config/work-browser/sync-hosts` there (the devbox). Never type credentials.
+If a page lands on `login.microsoftonline.com`, a BETA/Kinde sign-in page, or an app's login form: on the Mac, run `wb pull devbox` and retry once, since the devbox may have just refreshed the sign-in. If it's still signed out, stop and tell the user. They sign in with `wb signin` on the Mac, which opens a tab for each sign-in agents need and then copies the sessions to the ssh hosts listed in `~/.config/work-browser/sync-hosts` there (the devbox). Never type credentials.
 
 Ground's sign-in ends after a day unused, and AMPECO admin's after two hours. The devbox keeps them going: `wb keepalive` uses both, read-only, every 30 minutes there (`devbox/install` enables the job). The Mac takes them from it with `wb pull devbox` every 15 minutes. Neither `wb sync` nor `wb pull` copies Ground or AMPECO while it's signed out. `wb status` shows what the last keepalive found, and where.
 
