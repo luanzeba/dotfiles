@@ -1,0 +1,9 @@
+#!/bin/bash
+# house (~/projects/tidyhouse): looks things up and saves them in TidyHouse, for agents. See skills/tidyhouse.
+# The project lives outside dotfiles; this wrapper only puts it on the PATH.
+script="${TIDYHOUSE_ROOT:-$HOME/projects/tidyhouse}/server/scripts/house.ts"
+if [[ ! -f "$script" ]]; then
+  echo "house: $script not found (set TIDYHOUSE_ROOT or clone luanzeba/tidyhouse there)" >&2
+  exit 127
+fi
+exec node "$script" "$@"
