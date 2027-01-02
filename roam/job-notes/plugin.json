@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "luanv.job-notes",
+	"version": "0.1.0",
+	"title": "Job notes",
+	"description": "Hands the notes that scheduled jobs leave in the main agent's folder to the session that triages them.",
+	"icon": "inbox",
+	"requires": ["pi.sessions"]
+}

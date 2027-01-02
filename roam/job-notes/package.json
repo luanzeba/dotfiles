@@ -1,0 +1,11 @@
+{
+	"name": "luanv-job-notes",
+	"version": "0.1.0",
+	"private": true,
+	"keywords": ["pi-roam-plugin"],
+	"description": "Hands the notes that scheduled jobs leave in the main agent's folder to the session that triages them.",
+	"license": "MIT",
+	"type": "module",
+	"scripts": { "test": "node --test test/*.test.ts" },
+	"peerDependencies": { "@earendil-works/pi-roam": "^1.12.0" }
+}
